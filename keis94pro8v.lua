@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v38 — E-hold с прогресс-баром, TP-в-prompt.Parent, instant TP-on-tool, весь список
+-- Kaisar Lite v39 — дальние сверху, km-дистанция, нумерация
 
-print("[Kaisar Lite v38] BOOT")
+print("[Kaisar Lite v39] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v38] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v39] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v38.json"
-local PROG = "kaisar_v38_progress.json"
-local SEL = "kaisar_v38_selected.json"
+local CFG = "kaisar_v39.json"
+local PROG = "kaisar_v39_progress.json"
+local SEL = "kaisar_v39_selected.json"
 
 local C = {
     bg       = Color3.fromRGB(10, 10, 14),
@@ -79,6 +79,10 @@ local function gradTri(o, c1, c2, c3, rot)
 end
 local function tween(o, ti, props)
     local t = TweenSvc:Create(o, ti, props); t:Play(); return t
+end
+local function fmtDist(d)
+    if d >= 1000 then return ("%.1fkm"):format(d/1000) end
+    return ("%.0fm"):format(d)
 end
 
 local function getHum() local c = LP.Character; return c and c:FindFirstChildOfClass("Humanoid") end
@@ -487,7 +491,8 @@ local function scanAllProgressive(onProgress)
             task.wait()
         end
     end
-    table.sort(S.Items, function(a, b) return a.dist < b.dist end)
+    -- ДАЛЬНИЕ ПЕРВЫМИ
+    table.sort(S.Items, function(a, b) return a.dist > b.dist end)
     S.ScanStats.objects = total
     S.ScanStats.found = found
     S.ScanStats.time = tick() - t0
@@ -497,7 +502,7 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
--- ═════════ GRAB v38 — TP в prompt.Parent, fireproximityprompt, потом E-hold с прогресс-баром ═════════
+-- GRAB
 local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
     if not o or not o.Parent then return false, "gone" end
     detCanPrompt()
@@ -512,7 +517,6 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
         return (isWatcherDone and isWatcherDone()) or toolArrived() or not o.Parent
     end
 
-    -- Собрать все prompts
     local prompts = {}
     pcall(function()
         for _, d in ipairs(o:GetDescendants()) do
@@ -524,7 +528,6 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
         end
     end)
 
-    -- Нет prompts — пробуем ClickDetector
     if #prompts == 0 then
         local firedAny = false
         pcall(function()
@@ -547,12 +550,10 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
         return success(), firedAny and "click" or "no-target"
     end
 
-    -- Перебрать prompts
     for idx, prompt in ipairs(prompts) do
         if success() then break end
         if not prompt.Parent or not prompt.Enabled then continue end
 
-        -- Найти BasePart для TP (prompt.Parent — обычно BasePart)
         local target = prompt.Parent
         if not target:IsA("BasePart") then
             target = o:IsA("BasePart") and o or o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart")
@@ -570,7 +571,6 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
                     root.AssemblyAngularVelocity = Vector3.zero
                 end)
                 task.wait(0.12)
-                -- Проверка дистанции
                 local r2 = getRoot()
                 if r2 then
                     local dist = (r2.Position - target.Position).Magnitude
@@ -584,14 +584,12 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
 
         local holdDur = math.clamp(prompt.HoldDuration or 0.5, 0.1, S.MaxHoldDuration)
         S.ScanStats.grabHoldDuration = holdDur
-        log(("prompt#%d: hold=%.2fs"):format(idx, holdDur), C.dim)
+        log(("prompt#%d hold=%.2fs"):format(idx, holdDur), C.dim)
 
-        -- ═══ 1) fireproximityprompt (bypass, быстрый путь) ═══
         local fired = false
         if API.fireproximityprompt then
             pcall(function() fireproximityprompt(prompt) end)
             fired = true
-            log(("  fired fireproximityprompt"):format(), C.dim)
             local t0 = tick()
             while tick() - t0 < 0.5 do
                 if success() then break end
@@ -603,7 +601,6 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
             end
         end
 
-        -- ═══ 2) E-hold с прогресс-баром ═══
         if not success() then
             pcall(function() prompt:InputHoldBegin() end)
 
@@ -619,13 +616,11 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
                 end)
             end
 
-            -- Показать прогресс-бар
             if holdBarFrame and holdBarFill then
                 holdBarFrame.Visible = true
                 holdBarFill.Size = UDim2.new(0, 0, 1, 0)
             end
 
-            -- Держим полный HoldDuration + запас, с прерыванием на успех
             local startT = tick()
             local maxWait = holdDur + 0.5
             while tick() - startT < maxWait do
@@ -643,14 +638,13 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
 
             if holdBarFrame then holdBarFrame.Visible = false end
 
-            log(("  held E for %.2fs"):format(tick() - startT), C.dim)
+            log(("held E %.2fs"):format(tick() - startT), C.dim)
             task.wait(0.25)
 
             if success() then return true, "e-hold" end
         end
     end
 
-    -- ═══ Fallback: touch ═══
     local r = getRoot()
     if r and API.firetouchinterest then
         local part = o:IsA("BasePart") and o or (o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart"))
@@ -663,7 +657,6 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
         end
     end
 
-    -- ═══ Финальное ожидание ═══
     local t0 = tick()
     while tick() - t0 < S.GrabTimeout do
         if success() then
@@ -677,14 +670,13 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
     return false, "timeout"
 end
 
--- ═════════ STEAL v38 ═════════
+-- STEAL
 local function stealOne(item, holdBarFrame, holdBarFill)
     if not item or not item.obj or not item.obj.Parent then return false end
     if not getRoot() then return false end
     S.ScanStats.grabAttempt = S.ScanStats.grabAttempt + 1
     sound(SFX.tp)
 
-    -- Первичный TP к объекту
     local grabPos = item.pos + Vector3.new(0, 2, 0)
     tpTo(grabPos, true)
     task.wait(0.08)
@@ -697,7 +689,6 @@ local function stealOne(item, holdBarFrame, holdBarFill)
         end)
     end
 
-    -- Snapshot
     local knownTools = {}
     local ch0 = LP.Character
     local hum0 = getHum()
@@ -776,8 +767,7 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     else
         S.Fail = S.Fail + 1
         sound(SFX.fail)
-        log(("%s ✗ %s (%.0fm) [%s · hold %.1fs]"):format(kindInfo.icon, item.name, item.dist, tostring(why),
-            S.ScanStats.grabHoldDuration or 0), C.red)
+        log(("%s ✗ %s (%.0fm) [%s]"):format(kindInfo.icon, item.name, item.dist, tostring(why)), C.red)
     end
 
     if S.SpawnPos and S.PostReturnDelay > 0 then task.wait(S.PostReturnDelay) end
@@ -804,7 +794,6 @@ tpBurst = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0)
     BackgroundColor3 = C.green, BackgroundTransparency = 1,
     BorderSizePixel = 0, ZIndex = 152, Visible = true }, gui)
 
--- Hold progress bar (низ экрана)
 local holdBarFrame = mk("Frame", {
     Size = UDim2.new(0, 300, 0, 14),
     Position = UDim2.new(0.5, -150, 1, -80),
@@ -816,14 +805,13 @@ local holdBarFill = mk("Frame", {
     BorderSizePixel = 0, ZIndex = 161
 }, holdBarFrame)
 round(holdBarFill, 7); grad(holdBarFill, C.cyan, C.green, 0)
-local holdBarLabel = mk("TextLabel", {
+mk("TextLabel", {
     Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, -1, -6),
     BackgroundTransparency = 1, Text = "HOLD E",
     TextColor3 = C.cyan, Font = Enum.Font.GothamBlack, TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 161,
 }, holdBarFrame)
 
--- TOAST
 local tpToast = mk("Frame", { Size = UDim2.new(0, 220, 0, 48), Position = UDim2.new(0.5, -110, 0, 20),
     BackgroundColor3 = C.card, BorderSizePixel = 0, ZIndex = 200,
     BackgroundTransparency = 1, Visible = false }, gui)
@@ -860,7 +848,6 @@ local function showTPToast(itemName, method)
     end)
 end
 
--- LOADING overlay
 local loadOverlay = mk("Frame", {
     Size = UDim2.new(1, 0, 1, 0), Position = UDim2.new(0, 0, 0, 0),
     BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.4,
@@ -1004,13 +991,13 @@ tg.Color = ColorSequence.new({
 tg.Parent = titleL
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v38",
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v39",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
 local headerSub = mk("TextLabel", { Size = UDim2.new(0, 340, 0, 12), Position = UDim2.new(0, 58, 0, 30),
-    BackgroundTransparency = 1, Text = "E-hold · TP-on-tool · весь список",
+    BackgroundTransparency = 1, Text = "дальние первыми · E-hold · TP-on-tool",
     TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
@@ -1484,7 +1471,7 @@ mkSelBtn(selRow2, "🛠", KIND_INFO.tool.color, function()
     notify("Только tools", C.green)
 end, 1/4)
 
-section(tabFarm, "Список (клик = выбрать)", "📋", ord, C.gold); ord = ord + 1
+section(tabFarm, "Список (дальние сверху)", "📋", ord, C.gold); ord = ord + 1
 
 local listScroll = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,220), BackgroundColor3 = C.bgDeep,
     BorderSizePixel = 0, CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
@@ -1508,7 +1495,6 @@ updItemList = function()
             TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5 }, e)
         return
     end
-    -- БЕЗ лимита: показываем ВСЁ
     for i, item in ipairs(S.Items) do
         local taken = S.Progress[item.key] == true
         local selected = S.Selected[item.key] == true
@@ -1519,7 +1505,13 @@ updItemList = function()
         round(row, 6)
         local rowStroke = stroke(row, selected and kInfo.color or C.border, 1, selected and 0 or 0.5)
 
-        local cbox = mk("Frame", { Size = UDim2.new(0, 22, 0, 22), Position = UDim2.new(0, 6, 0.5, -11),
+        -- номер строки
+        mk("TextLabel", { Size = UDim2.new(0, 26, 1, 0), Position = UDim2.new(0, 2, 0, 0),
+            BackgroundTransparency = 1, Text = "#"..i,
+            TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 8,
+            TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, row)
+
+        local cbox = mk("Frame", { Size = UDim2.new(0, 22, 0, 22), Position = UDim2.new(0, 30, 0.5, -11),
             BackgroundColor3 = selected and C.green or C.bgDeep,
             BackgroundTransparency = selected and 0 or 0.3,
             BorderSizePixel = 0, ZIndex = 5 }, row)
@@ -1530,7 +1522,7 @@ updItemList = function()
                 TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, cbox)
         end
 
-        local iconBg = mk("Frame", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(0, 32, 0.5, -13),
+        local iconBg = mk("Frame", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(0, 56, 0.5, -13),
             BackgroundColor3 = kInfo.color, BackgroundTransparency = 0.8,
             BorderSizePixel = 0, ZIndex = 5 }, row)
         round(iconBg, 6)
@@ -1539,14 +1531,14 @@ updItemList = function()
             TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, iconBg)
 
         if taken then
-            mk("TextLabel", { Size = UDim2.new(0, 14, 1, 0), Position = UDim2.new(0, 60, 0, 0),
+            mk("TextLabel", { Size = UDim2.new(0, 14, 1, 0), Position = UDim2.new(0, 84, 0, 0),
                 BackgroundTransparency = 1, Text = "✓",
                 TextColor3 = C.green, Font = Enum.Font.GothamBlack, TextSize = 12,
                 TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, row)
         end
 
-        local nameX = taken and 76 or 60
-        mk("TextLabel", { Size = UDim2.new(1, -320, 0, 16), Position = UDim2.new(0, nameX, 0, 2),
+        local nameX = taken and 100 or 84
+        mk("TextLabel", { Size = UDim2.new(1, -340, 0, 16), Position = UDim2.new(0, nameX, 0, 2),
             BackgroundTransparency = 1, Text = item.name,
             TextColor3 = taken and C.green or (selected and C.text or C.text2),
             Font = Enum.Font.GothamSemibold, TextSize = 11,
@@ -1554,14 +1546,16 @@ updItemList = function()
 
         local subtitle = item.kind
         if item.action and item.action ~= "" then subtitle = subtitle.." · "..item.action end
-        mk("TextLabel", { Size = UDim2.new(1, -320, 0, 12), Position = UDim2.new(0, nameX, 0, 18),
+        mk("TextLabel", { Size = UDim2.new(1, -340, 0, 12), Position = UDim2.new(0, nameX, 0, 18),
             BackgroundTransparency = 1, Text = subtitle,
             TextColor3 = kInfo.color, Font = Enum.Font.GothamMedium, TextSize = 9,
             TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
 
-        mk("TextLabel", { Size = UDim2.new(0, 44, 1, 0), Position = UDim2.new(1, -176, 0, 0),
-            BackgroundTransparency = 1, Text = ("%.0fm"):format(item.dist),
-            TextColor3 = C.cyan, Font = Enum.Font.GothamBold, TextSize = 10,
+        -- km-aware distance
+        mk("TextLabel", { Size = UDim2.new(0, 52, 1, 0), Position = UDim2.new(1, -184, 0, 0),
+            BackgroundTransparency = 1, Text = fmtDist(item.dist),
+            TextColor3 = item.dist >= 1000 and C.gold or C.cyan,
+            Font = Enum.Font.GothamBold, TextSize = 10,
             TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 5 }, row)
 
         local btnTP = mk("TextButton", { Size = UDim2.new(0, 34, 0, 22), Position = UDim2.new(1, -128, 0.5, -11),
@@ -1582,7 +1576,7 @@ updItemList = function()
                 sound(SFX.tp)
                 local okTP = tpTo(item.pos + Vector3.new(0, 2, 0), true)
                 if okTP then
-                    log(("📡 TP → %s"):format(item.name), C.cyan)
+                    log(("📡 TP → %s (%s)"):format(item.name, fmtDist(item.dist)), C.cyan)
                     notify(("TP: %s"):format(item.name), C.cyan)
                 else
                     log(("📡 TP fail: %s"):format(item.name), C.red)
@@ -1601,7 +1595,7 @@ updItemList = function()
             if not item.obj or not item.obj.Parent then notify("Уже взято", C.gold); return end
             task.spawn(function()
                 if not S.SpawnPos then notify("Спавн не задан — жми 📍", C.gold); return end
-                log(("Вручную → %s"):format(item.name), C.cyan)
+                log(("Вручную → %s (%s)"):format(item.name, fmtDist(item.dist)), C.cyan)
                 pcall(function()
                     local oldColor = row.BackgroundColor3
                     row.BackgroundColor3 = C.accent2
@@ -1612,7 +1606,7 @@ updItemList = function()
             end)
         end)
 
-        local rowClick = mk("TextButton", { Size = UDim2.new(1, -180, 1, 0), Position = UDim2.new(0, 0, 0, 0),
+        local rowClick = mk("TextButton", { Size = UDim2.new(1, -180, 1, 0), Position = UDim2.new(0, 28, 0, 0),
             BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 4 }, row)
         rowClick.MouseButton1Click:Connect(function()
             local cur = S.Selected[item.key] == true
@@ -1678,7 +1672,7 @@ button(tabFarm, "✅  СОБРАТЬ ВЫБРАННОЕ", C.green, function()
                     end
                 end)
                 local kInfo = KIND_INFO[e.kind] or KIND_INFO.egg
-                log(("%d/%d %s %s (%.0fm)"):format(i, total, kInfo.icon, e.name, e.dist), C.cyan)
+                log(("%d/%d %s %s (%s)"):format(i, total, kInfo.icon, e.name, fmtDist(e.dist)), C.cyan)
                 stealOne(e, holdBarFrame, holdBarFill)
             end
         end
@@ -1786,7 +1780,7 @@ switchTab("farm")
 updItemList()
 updateStatusBadge()
 updateSelectedCount()
-notify("Kaisar v38 · E-hold с прогресс-баром", C.green)
+notify("Kaisar v39 · дальние сверху", C.green)
 log("⌨ F1 свернуть · F2 стоп · F3 скан · F4/F5 табы · L → спавн", C.cyan)
 
 task.delay(1.2, function()
@@ -1806,7 +1800,7 @@ task.delay(1.2, function()
         if n > 0 then
             local bk = S.ScanStats.byKind
             notify(("Найдено %d: 🥚%d 🔘%d 👆%d 🛠%d"):format(n, bk.egg, bk.prompt, bk.click, bk.tool), C.green)
-            notify("Отметь галочками → СОБРАТЬ", C.cyan)
+            notify("Дальние сверху · отметь → СОБРАТЬ", C.cyan)
         else
             notify(("0. Радиус %dм"):format(S.ScanRange), C.gold)
         end
@@ -1817,8 +1811,8 @@ end)
 end)
 
 if ok then
-    print("[Kaisar Lite v38] ✓ OK")
+    print("[Kaisar Lite v39] ✓ OK")
 else
-    warn("[Kaisar Lite v38] FATAL: " .. tostring(err))
+    warn("[Kaisar Lite v39] FATAL: " .. tostring(err))
     if debug and debug.traceback then warn(debug.traceback()) end
 end
