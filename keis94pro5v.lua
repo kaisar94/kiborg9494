@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v36 — grab fix: full-hold E, TP-on-tool-arrival, green burst visual
+-- Kaisar Lite v37 — правильный grab: TP в prompt.Parent, полный E-hold, TP-on-tool
 
-print("[Kaisar Lite v36] BOOT")
+print("[Kaisar Lite v37] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v36] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v37] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v36.json"
-local PROG = "kaisar_v36_progress.json"
-local SEL = "kaisar_v36_selected.json"
+local CFG = "kaisar_v37.json"
+local PROG = "kaisar_v37_progress.json"
+local SEL = "kaisar_v37_selected.json"
 
 local C = {
     bg       = Color3.fromRGB(10, 10, 14),
@@ -154,7 +154,7 @@ local S = {
     SpawnPos = nil,
     Items = {},
     Selected = {},
-    ScanRange = 10000,
+    ScanRange = 500000,       -- было 10000, теперь огромно
     Auto = false, AutoThread = nil,
     Total = 0, Fail = 0,
     GrabTimeout = 8,
@@ -211,7 +211,7 @@ local function cfgApply(c)
     S.AFK = c.AFK ~= false
     S.InstantSpawn = c.InstantSpawn ~= false
     local sr2 = tonumber(c.ScanRange) or S.ScanRange
-    if sr2 < 5000 then sr2 = 10000 end
+    if sr2 < 1000 then sr2 = 500000 end
     S.ScanRange = sr2
     S.GrabTimeout = tonumber(c.GrabTimeout) or S.GrabTimeout
     S.MaxHoldDuration = tonumber(c.MaxHoldDuration) or S.MaxHoldDuration
@@ -246,7 +246,7 @@ local function loadSelected()
 end
 loadCfg(); loadProg(); loadSelected()
 
-if S.ScanRange < 5000 then S.ScanRange = 10000 end
+if S.ScanRange < 1000 then S.ScanRange = 500000 end
 if S.GrabTimeout < 5 then S.GrabTimeout = 8 end
 
 -- MODULES
@@ -286,29 +286,6 @@ local function stopAFK() if S.afkThread then pcall(task.cancel, S.afkThread); S.
 local function getVIM()
     local ok2, v = pcall(function() return game:GetService("VirtualInputManager") end)
     return ok2 and v or nil
-end
-
-local function pressEHoldUntil(duration, stopCond)
-    duration = math.clamp(duration or 0.2, 0.05, S.MaxHoldDuration)
-    local vim = getVIM()
-    local eSent = false
-    if vim then
-        eSent = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
-    end
-    if not eSent then
-        pcall(function()
-            local vu = game:GetService("VirtualUser")
-            if vu then vu:CaptureController(); vu:KeyPress(Enum.KeyCode.E) end
-        end)
-    end
-    local t0 = tick()
-    while tick() - t0 < duration do
-        if stopCond and stopCond() then break end
-        task.wait(0.02)
-    end
-    if vim and eSent then
-        pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
-    end
 end
 
 local function tpInstant(p)
@@ -410,7 +387,6 @@ local function visualTPFlash(col)
     screenPulse(col, false)
 end
 
--- ⚡ ЗЕЛЁНЫЙ ВЗРЫВ при получении тула
 local function visualGrabBurst()
     pcall(function()
         if not tpBurst then return end
@@ -456,10 +432,6 @@ local function instantSpawnTP(reason, isGrabSuccess)
     return true
 end
 
-local function returnSpawn()
-    return instantSpawnTP("return")
-end
-
 LP.CharacterAdded:Connect(function()
     task.wait(0.6)
     if S.God then startGod() end
@@ -469,7 +441,7 @@ task.delay(1, function()
     if S.AFK then startAFK() end
 end)
 
--- SCAN
+-- SCAN (полное покрытие workspace, skip чужих игроков)
 local function scanAllProgressive(onProgress)
     local t0 = tick()
     S.Items = {}
@@ -527,82 +499,136 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
--- ═════════ GRAB v36 — full-hold + fireproximityprompt ═════════
+-- ═════════ GRAB v37 — TP в prompt.Parent, полный E-hold, watcher прерывает ТОЛЬКО после срабатывания ═════════
 local function grabAndVerify(o, isWatcherDone)
     if not o or not o.Parent then return false, "gone" end
     detCanPrompt()
     local beforeBP = countBP()
     local beforeHand = countHand()
 
+    -- Collect prompts (прямые + рекурсивные)
     local prompts = {}
     pcall(function()
         for _, d in ipairs(o:GetDescendants()) do
             if d:IsA("ProximityPrompt") and d.Enabled then table.insert(prompts, d) end
         end
+        if o:IsA("BasePart") then
+            local p = o:FindFirstChildOfClass("ProximityPrompt")
+            if p and p.Enabled and not table.find(prompts, p) then table.insert(prompts, p) end
+        end
     end)
 
+    -- ═══ PROMPT LOOP ═══
     for _, prompt in ipairs(prompts) do
         if isWatcherDone and isWatcherDone() then break end
-        if countHand() > beforeHand or countBP() > beforeBP then break end
         if not prompt.Parent or not prompt.Enabled then continue end
 
-        local hd = prompt.HoldDuration or 0
-        local holdTime = math.clamp(hd, 0.05, S.MaxHoldDuration)
-        S.ScanStats.grabHoldDuration = hd
+        -- TP в позицию prompt.Parent (BasePart), чтобы попасть в зону MaxActivationDistance
+        local part = prompt.Parent
+        if part and part:IsA("BasePart") then
+            tpTo(part.Position + Vector3.new(0, 2, 0), true)
+            task.wait(0.2)
+            -- Проверка: точно ли мы в зоне?
+            local r = getRoot()
+            local maxDist = prompt.MaxActivationDistance or 10
+            if r and (r.Position - part.Position).Magnitude > maxDist * 0.9 then
+                -- ещё раз, ближе
+                pcall(function() r.CFrame = CFrame.new(part.Position + Vector3.new(0, 1, 0)) end)
+                task.wait(0.15)
+            end
+        end
 
-        -- 1) fireproximityprompt — bypass, часто работает даже с HoldDuration
+        local holdDur = prompt.HoldDuration or 0.2
+        if holdDur < 0.05 then holdDur = 0.05 end
+        S.ScanStats.grabHoldDuration = holdDur
+
+        -- 1) fireproximityprompt — быстрый путь
+        local fired = false
         if API.fireproximityprompt then
             pcall(function() fireproximityprompt(prompt) end)
-        end
-
-        -- 2) Полный InputHoldBegin → HoldDuration → InputHoldEnd
-        pcall(function() prompt:InputHoldBegin() end)
-        local t0 = tick()
-        while tick() - t0 < holdTime + 0.1 do
+            fired = true
+            task.wait(0.15)
             if isWatcherDone and isWatcherDone() then break end
             if countHand() > beforeHand or countBP() > beforeBP then break end
-            if not prompt.Parent then break end
-            task.wait(0.03)
         end
-        pcall(function() prompt:InputHoldEnd() end)
 
-        -- 3) E-hold через VIM — реальный клик для кастомных listener'ов
+        -- 2) Полный E-hold через InputHoldBegin + VIM
         if not (isWatcherDone and isWatcherDone()) then
-            pressEHoldUntil(holdTime, function()
-                if isWatcherDone and isWatcherDone() then return true end
-                if countHand() > beforeHand or countBP() > beforeBP then return true end
-                return false
-            end)
+            local before2 = countHand() + countBP()
+            pcall(function() prompt:InputHoldBegin() end)
+
+            local vim = getVIM()
+            local eDown = false
+            if vim then
+                eDown = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.E, false, game) end)
+            end
+            if not eDown then
+                pcall(function()
+                    local vu = game:GetService("VirtualUser")
+                    if vu then vu:CaptureController(); vu:KeyPress(Enum.KeyCode.E) end
+                end)
+            end
+
+            -- ⚠️ Держим ПОЛНОЕ HoldDuration + запас, не прерываем по таймауту
+            local t0 = tick()
+            local maxWait = holdDur + 1.0
+            while tick() - t0 < maxWait do
+                -- Прерываем ТОЛЬКО если реально tool уже в руках/бэкпаке
+                local now = countHand() + countBP()
+                if now > before2 then break end
+                if not prompt.Parent then break end
+                task.wait(0.03)
+            end
+
+            pcall(function() prompt:InputHoldEnd() end)
+            if vim and eDown then
+                pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.E, false, game) end)
+            end
+
+            -- дать серверу обработать
+            task.wait(0.25)
         end
 
-        task.wait(0.06)
+        if isWatcherDone and isWatcherDone() then break end
+        if countHand() > beforeHand or countBP() > beforeBP then break end
     end
 
-    -- click detectors
+    -- ═══ CLICK DETECTORS ═══
     pcall(function()
         for _, d in ipairs(o:GetDescendants()) do
-            if d:IsA("ClickDetector") and d.Enabled ~= false and API.fireclickdetector then
-                fireclickdetector(d); task.wait(0.08)
+            if d:IsA("ClickDetector") and d.Enabled ~= false then
+                if API.fireclickdetector then
+                    fireclickdetector(d)
+                    task.wait(0.1)
+                end
             end
+        end
+        if o:IsA("BasePart") then
+            local c = o:FindFirstChildOfClass("ClickDetector")
+            if c and API.fireclickdetector then fireclickdetector(c); task.wait(0.1) end
         end
     end)
 
-    -- touch
+    -- ═══ TOUCH ═══
     local r = getRoot()
     if r and API.firetouchinterest then
         local part = o:IsA("BasePart") and o or (o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart"))
         if part then
-            pcall(function() firetouchinterest(r, part, 0); task.wait(0.04); firetouchinterest(r, part, 1) end)
+            pcall(function()
+                firetouchinterest(r, part, 0)
+                task.wait(0.05)
+                firetouchinterest(r, part, 1)
+            end)
         end
     end
 
-    -- tool activate
+    -- ═══ TOOL ACTIVATE ═══
     pcall(function()
         local tool = o:IsA("Tool") and o or o:FindFirstChildWhichIsA("Tool")
         if tool then tool:Activate() end
     end)
 
-    -- wait for tool arrival / inventory change
+    -- ═══ WAIT FOR RESULT ═══
     local t0 = tick()
     while tick() - t0 < S.GrabTimeout do
         if isWatcherDone and isWatcherDone() then
@@ -615,29 +641,18 @@ local function grabAndVerify(o, isWatcherDone)
         task.wait(0.06)
     end
 
-    -- late click
-    pcall(function()
-        local vu=game:GetService("VirtualUser"); vu:CaptureController()
-        vu:Button1Down(Vector2.new(0.5,0.5)); task.wait(0.08); vu:Button1Up(Vector2.new(0.5,0.5))
-    end)
-    task.wait(0.2)
-
-    if isWatcherDone and isWatcherDone() then return true, "watcher_late" end
-    if countHand() > beforeHand then return true, "held_late" end
-    if countBP() > beforeBP then return true, "backpack_late" end
-    if not o.Parent then return true, "destroyed_late" end
     S.ScanStats.grabFail = S.ScanStats.grabFail + 1
     return false, "timeout"
 end
 
--- ═════════ STEAL v36 — TP в объект, watcher → мгновенный TP+burst ═════════
+-- ═════════ STEAL v37 ═════════
 local function stealOne(item)
     if not item or not item.obj or not item.obj.Parent then return false end
     if not getRoot() then return false end
     S.ScanStats.grabAttempt = S.ScanStats.grabAttempt + 1
     sound(SFX.tp)
 
-    -- TP ровно в позицию объекта (не в сторону), чуть выше по Y
+    -- TP ровно в позицию объекта (без бокового оффсета)
     local grabPos = item.pos + Vector3.new(0, 2, 0)
     tpTo(grabPos, true)
     task.wait(0.12)
@@ -651,7 +666,7 @@ local function stealOne(item)
     end
     task.wait(0.05)
 
-    -- snapshot тулов
+    -- Snapshot тулов
     local knownTools = {}
     local ch0 = LP.Character
     local hum0 = getHum()
@@ -667,7 +682,7 @@ local function stealOne(item)
         gotTool = true
         if not tpAlreadyDone then
             tpAlreadyDone = true
-            instantSpawnTP(source, true)  -- ⚡ зелёный взрыв + TP + звук ok
+            instantSpawnTP(source, true)
             S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
             local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
             log(("⚡ %s %s → СПАВН [%s]"):format(kindInfo.icon, tostring(tool and tool.Name or "?"), tostring(source or "?")), C.green)
@@ -707,12 +722,10 @@ local function stealOne(item)
         end
     end))
 
-    -- grab с полным удержанием
     local okG, why = grabAndVerify(item.obj, function() return gotTool end)
 
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 
-    -- fallback TP если тул не пришёл, но grab вернул успех
     if okG and not tpAlreadyDone then
         tpAlreadyDone = true
         if S.SpawnPos then
@@ -720,7 +733,6 @@ local function stealOne(item)
             S.ScanStats.tpEndCount = S.ScanStats.tpEndCount + 1
         end
     elseif not gotTool and not okG then
-        -- не удалось — просто назад на спавн с обычным визуалом
         if S.SpawnPos then instantSpawnTP("fail-return", false) end
     end
 
@@ -798,7 +810,7 @@ local function showTPToast(itemName, method)
     end)
 end
 
--- LOADING overlay (сокращённый — оставляю как в v35)
+-- LOADING overlay
 local loadOverlay = mk("Frame", {
     Size = UDim2.new(1, 0, 1, 0), Position = UDim2.new(0, 0, 0, 0),
     BackgroundColor3 = Color3.fromRGB(0, 0, 0), BackgroundTransparency = 0.4,
@@ -822,7 +834,7 @@ local loadTitle = mk("TextLabel", { Size = UDim2.new(1, -90, 0, 26), Position = 
     TextColor3 = C.text, Font = Enum.Font.GothamBlack, TextSize = 18,
     TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
 mk("TextLabel", { Size = UDim2.new(1, -90, 0, 16), Position = UDim2.new(0, 82, 0, 52),
-    BackgroundTransparency = 1, Text = "яйца · prompt · click · tool",
+    BackgroundTransparency = 1, Text = "весь workspace",
     TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
     TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
 local loadProgBg = mk("Frame", { Size = UDim2.new(1, -40, 0, 10), Position = UDim2.new(0, 20, 0, 100),
@@ -942,13 +954,13 @@ tg.Color = ColorSequence.new({
 tg.Parent = titleL
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v36",
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v37",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
 local headerSub = mk("TextLabel", { Size = UDim2.new(0, 340, 0, 12), Position = UDim2.new(0, 58, 0, 30),
-    BackgroundTransparency = 1, Text = "E-hold · TP в момент получения · L → спавн",
+    BackgroundTransparency = 1, Text = "E-hold · TP-on-tool · весь workspace",
     TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
@@ -1295,7 +1307,7 @@ mkSpawnBtn("↩ На спавн [L]", C.cyan, function()
 end)
 
 section(tabFarm, "Сканер", "🔍", ord, C.neon); ord = ord + 1
-slider(tabFarm, "Радиус (м)", 500, 15000, S.ScanRange, function(v)
+slider(tabFarm, "Радиус (м)", 1000, 500000, S.ScanRange, function(v)
     S.ScanRange = math.floor(v); saveCfg()
 end, ord); ord = ord + 1
 
@@ -1540,7 +1552,6 @@ updItemList = function()
             task.spawn(function()
                 if not S.SpawnPos then notify("Спавн не задан — жми 📍", C.gold); return end
                 log(("Вручную → %s"):format(item.name), C.cyan)
-                -- pulse на строке
                 pcall(function()
                     local oldColor = row.BackgroundColor3
                     row.BackgroundColor3 = C.accent2
@@ -1728,7 +1739,7 @@ switchTab("farm")
 updItemList()
 updateStatusBadge()
 updateSelectedCount()
-notify("Kaisar v36 · grab fix + зелёный burst", C.green)
+notify("Kaisar v37 · E-hold + TP-on-tool", C.green)
 log("⌨ F1 свернуть · F2 стоп · F3 скан · F4/F5 табы · L → спавн", C.cyan)
 
 task.delay(1.2, function()
@@ -1759,8 +1770,8 @@ end)
 end)
 
 if ok then
-    print("[Kaisar Lite v36] ✓ OK")
+    print("[Kaisar Lite v37] ✓ OK")
 else
-    warn("[Kaisar Lite v36] FATAL: " .. tostring(err))
+    warn("[Kaisar Lite v37] FATAL: " .. tostring(err))
     if debug and debug.traceback then warn(debug.traceback()) end
 end
