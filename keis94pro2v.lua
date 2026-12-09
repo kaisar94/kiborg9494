@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v33 — v31 base + L-key spawn + row TP button + wide scan
+-- Kaisar Lite v34 — v33 + _stroke fix
 
-print("[Kaisar Lite v33] BOOT")
+print("[Kaisar Lite v34] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v33] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v34] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v33.json"
-local PROG = "kaisar_v33_progress.json"
-local SEL = "kaisar_v33_selected.json"
+local CFG = "kaisar_v34.json"
+local PROG = "kaisar_v34_progress.json"
+local SEL = "kaisar_v34_selected.json"
 
 local C = {
     bg       = Color3.fromRGB(10, 10, 14),
@@ -115,7 +115,6 @@ local function executorName()
     return "unknown"
 end
 
--- Шире: "Egg", "egg123", "big egg", "giantegg" — всё, где есть "egg"
 local function isEggStr(name)
     if type(name) ~= "string" then return false end
     return string.find(string.lower(name), "egg", 1, true) ~= nil
@@ -349,7 +348,6 @@ local function autoSpawn()
     return false
 end
 
--- tpFlash объявлен локально, создаётся после gui — не orphan
 local tpFlash
 
 local function visualTPFlash()
@@ -404,7 +402,7 @@ task.delay(1, function()
     if S.AFK then startAFK() end
 end)
 
--- SCAN (v31 logic + skip other players)
+-- SCAN
 local function scanAllProgressive(onProgress)
     local t0 = tick()
     S.Items = {}
@@ -420,7 +418,6 @@ local function scanAllProgressive(onProgress)
     local myChar = LP.Character
     local bp = getBP()
 
-    -- чужие персонажи не трогаем
     local skipRoots = {}
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LP and plr.Character then table.insert(skipRoots, plr.Character) end
@@ -441,7 +438,6 @@ local function scanAllProgressive(onProgress)
             if not p then return end
             local d = (p - myPos).Magnitude
             if d > S.ScanRange then return end
-            -- уникальный ключ: имя + позиция (обход коллизий одинаковых имён)
             local key = o.Name .. "_" .. math.floor(p.X) .. "_" .. math.floor(p.Y) .. "_" .. math.floor(p.Z)
             table.insert(S.Items, {obj=o, pos=p, dist=d, name=o.Name, key=key, kind=kind, action=action})
             found = found + 1
@@ -865,7 +861,7 @@ tg.Color = ColorSequence.new({
 tg.Parent = titleL
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v33",
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v34",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
@@ -1129,7 +1125,7 @@ local function badge(parent, text, color, order, height)
         Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center,
         LayoutOrder = order or 0, ZIndex = 3 }, parent)
     round(l, 7)
-    l._stroke = stroke(l, color or C.cyan, 1, 0.5)
+    stroke(l, color or C.cyan, 1, 0.5)
     pad(l, 4)
     return l
 end
@@ -1174,7 +1170,6 @@ function log(msg, color)
     print("[Kaisar] "..tostring(msg))
 end
 
--- обёртка для тоста на спавне (единственная модификация instantSpawnTP)
 local origInstantSpawnTP = instantSpawnTP
 instantSpawnTP = function(reason)
     local ok2 = origInstantSpawnTP(reason)
@@ -1194,9 +1189,8 @@ updSpawnBadge = function()
     if S.SpawnPos then
         spawnBadge.Text = ("📍 %.0f, %.0f, %.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z)
         spawnBadge.TextColor3 = C.green
-        if spawnBadge._stroke then
-            pcall(function() spawnBadge._stroke.Color = C.green end)
-        end
+        local s = spawnBadge:FindFirstChildOfClass("UIStroke")
+        if s then pcall(function() s.Color = C.green end) end
     else
         spawnBadge.Text = "📍 не задан — нажми Запомнить"
         spawnBadge.TextColor3 = C.dim
@@ -1254,7 +1248,7 @@ doScan = function()
     end)
 end
 
-local scanBtn = button(tabFarm, "🔍  Сканировать всё [F3]", C.accent, doScan, ord); ord = ord + 1
+button(tabFarm, "🔍  Сканировать всё [F3]", C.accent, doScan, ord); ord = ord + 1
 
 local statusBadge = badge(tabFarm, "Нажми Сканировать", C.dim, ord, 22); ord = ord + 1
 
@@ -1391,7 +1385,6 @@ updItemList = function()
         round(row, 6)
         local rowStroke = stroke(row, selected and kInfo.color or C.border, 1, selected and 0 or 0.5)
 
-        -- checkbox
         local cbox = mk("Frame", { Size = UDim2.new(0, 22, 0, 22), Position = UDim2.new(0, 6, 0.5, -11),
             BackgroundColor3 = selected and C.green or C.bgDeep,
             BackgroundTransparency = selected and 0 or 0.3,
@@ -1403,7 +1396,6 @@ updItemList = function()
                 TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, cbox)
         end
 
-        -- icon
         local iconBg = mk("Frame", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(0, 32, 0.5, -13),
             BackgroundColor3 = kInfo.color, BackgroundTransparency = 0.8,
             BorderSizePixel = 0, ZIndex = 5 }, row)
@@ -1412,7 +1404,6 @@ updItemList = function()
             TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
             TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, iconBg)
 
-        -- taken check
         if taken then
             mk("TextLabel", { Size = UDim2.new(0, 14, 1, 0), Position = UDim2.new(0, 60, 0, 0),
                 BackgroundTransparency = 1, Text = "✓",
@@ -1420,7 +1411,6 @@ updItemList = function()
                 TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, row)
         end
 
-        -- name + subtitle (ужаты под кнопки)
         local nameX = taken and 76 or 60
         mk("TextLabel", { Size = UDim2.new(1, -320, 0, 16), Position = UDim2.new(0, nameX, 0, 2),
             BackgroundTransparency = 1, Text = item.name,
@@ -1435,13 +1425,12 @@ updItemList = function()
             TextColor3 = kInfo.color, Font = Enum.Font.GothamMedium, TextSize = 9,
             TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
 
-        -- distance
         mk("TextLabel", { Size = UDim2.new(0, 44, 1, 0), Position = UDim2.new(1, -176, 0, 0),
             BackgroundTransparency = 1, Text = ("%.0fm"):format(item.dist),
             TextColor3 = C.cyan, Font = Enum.Font.GothamBold, TextSize = 10,
             TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 5 }, row)
 
-        -- 📡 TP к вещи (без спавна не требует)
+        -- 📡 TP к вещи
         local btnTP = mk("TextButton", { Size = UDim2.new(0, 34, 0, 22), Position = UDim2.new(1, -128, 0.5, -11),
             BackgroundColor3 = C.cyan, BackgroundTransparency = 0.85,
             BorderSizePixel = 0, Text = "📡",
@@ -1487,7 +1476,6 @@ updItemList = function()
             end)
         end)
 
-        -- rowClick (выбор) — не перекрывает кнопки
         local rowClick = mk("TextButton", { Size = UDim2.new(1, -180, 1, 0), Position = UDim2.new(0, 0, 0, 0),
             BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 4 }, row)
         rowClick.MouseButton1Click:Connect(function()
@@ -1668,7 +1656,7 @@ switchTab("farm")
 updItemList()
 updateStatusBadge()
 updateSelectedCount()
-notify("Kaisar v33 · TP после взятия + L-спавн", C.accent)
+notify("Kaisar v34 · TP после взятия + L-спавн", C.accent)
 log("⌨ F1 свернуть · F2 стоп · F3 скан · F4 farm · F5 settings · L → спавн", C.cyan)
 
 task.delay(1.2, function()
@@ -1699,8 +1687,8 @@ end)
 end)
 
 if ok then
-    print("[Kaisar Lite v33] ✓ OK")
+    print("[Kaisar Lite v34] ✓ OK")
 else
-    warn("[Kaisar Lite v33] FATAL: " .. tostring(err))
+    warn("[Kaisar Lite v34] FATAL: " .. tostring(err))
     if debug and debug.traceback then warn(debug.traceback()) end
 end
