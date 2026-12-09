@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v41 — auto-L press on tool arrival → TP via L-handler + fallback
+-- Kaisar Lite v43 — manual mode, sync TP on grab (tool-arrived OR destroyed)
 
-print("[Kaisar Lite v41] BOOT")
+print("[Kaisar Lite v43] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v41] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v43] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v41.json"
-local PROG = "kaisar_v41_progress.json"
-local SEL = "kaisar_v41_selected.json"
+local CFG = "kaisar_v43.json"
+local PROG = "kaisar_v43_progress.json"
+local SEL = "kaisar_v43_selected.json"
 
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
@@ -137,12 +137,12 @@ local S = {
     God=false, godConn=nil, AFK=true, afkThread=nil, SpawnPos=nil,
     Items={}, Selected={}, ScanRange=500000,
     Auto=false, AutoThread=nil, Total=0, Fail=0,
-    GrabTimeout=10, MaxHoldDuration=15, PostReturnDelay=0,
+    GrabTimeout=10, MaxHoldDuration=15, PostReturnDelay=0.2,
     Minimized=false, CompactUI=false, Progress={}, ActiveTab="farm",
     SessionTaken=0, InstantSpawn=true,
     Det={MinTPInterval=0.05, lastTP=0, lastPrompt=0, PromptCooldown=0.05},
     ScanStats={objects=0, found=0, time=0, tpAttempt=0, tpSuccess=0, tpFail=0, lastMethod="",
-        grabAttempt=0, grabWatcher=0, grabFail=0, grabHoldDuration=0,
+        grabAttempt=0, grabWatcher=0, grabFail=0, grabDestroyed=0, grabHeld=0, grabBP=0, grabHoldDuration=0,
         lastScanProgress=0, lastScanTotal=0, lastScanFound=0,
         tpBackCount=0, tpWatcherCount=0, tpEndCount=0,
         byKind={egg=0, prompt=0, click=0, tool=0}},
@@ -240,17 +240,6 @@ local function stopAFK() if S.afkThread then pcall(task.cancel, S.afkThread); S.
 
 local function getVIM() local ok2, v = pcall(function() return game:GetService("VirtualInputManager") end) return ok2 and v or nil end
 
--- ⚡ Симулирует нажатие L — триггерит UIS.InputBegan L-handler
-local function pressLKey()
-    local vim = getVIM()
-    if not vim then return false end
-    local ok1 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.L, false, game) end)
-    task.defer(function()
-        pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.L, false, game) end)
-    end)
-    return ok1
-end
-
 local function tpInstant(p)
     local r = getRoot(); if not r then return false, "нет root" end
     pcall(function() r.CFrame = CFrame.new(p) end)
@@ -346,15 +335,29 @@ local function visualGrabBurst()
     screenPulse(C.green, true)
 end
 
+-- ⚡ СИНХРОННЫЙ TP (без визуалов). Возвращает true/false. Логирует причину фейла.
 local function rawTPSpawn()
-    if not S.SpawnPos then return false end
-    local r = getRoot(); if not r then return false end
-    pcall(function()
+    if not S.SpawnPos then
+        log("⚠ rawTPSpawn: SpawnPos = nil — жми 📍", C.red)
+        return false
+    end
+    local r = getRoot()
+    if not r then
+        log("⚠ rawTPSpawn: HumanoidRootPart = nil", C.red)
+        return false
+    end
+    local ok1 = pcall(function()
         r.CFrame = CFrame.new(S.SpawnPos + Vector3.new(0, 3, 0))
         r.AssemblyLinearVelocity = Vector3.zero
         r.AssemblyAngularVelocity = Vector3.zero
     end)
+    if not ok1 then
+        log("⚠ rawTPSpawn: CFrame pcall упал", C.red)
+        return false
+    end
+    -- Повтор через 1-2 кадра (античит-откат)
     task.defer(function()
+        task.wait(0.05)
         local r2 = getRoot()
         if r2 then
             pcall(function()
@@ -366,6 +369,19 @@ local function rawTPSpawn()
             end)
         end
     end)
+    task.delay(0.15, function()
+        local r3 = getRoot()
+        if r3 then
+            pcall(function()
+                local dist = (r3.Position - (S.SpawnPos + Vector3.new(0, 3, 0))).Magnitude
+                if dist > 5 then
+                    r3.CFrame = CFrame.new(S.SpawnPos + Vector3.new(0, 3, 0))
+                    r3.AssemblyLinearVelocity = Vector3.zero
+                end
+            end)
+        end
+    end)
+    log(("⚡ rawTPSpawn → %.0f,%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z), C.cyan)
     S.ScanStats.tpBackCount = S.ScanStats.tpBackCount + 1
     return true
 end
@@ -463,6 +479,7 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
             end
         end)
         task.wait(0.4)
+        if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
         return success(), "click"
     end
 
@@ -494,7 +511,11 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
             pcall(function() fireproximityprompt(prompt) end)
             local t0 = tick()
             while tick() - t0 < 0.4 do if success() then break end task.wait(0.03) end
-            if success() then if holdBarFrame then holdBarFrame.Visible = false end return true, "fireprompt" end
+            if success() then
+                if holdBarFrame then holdBarFrame.Visible = false end
+                if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
+                return true, "fireprompt"
+            end
         end
 
         if not success() then
@@ -517,9 +538,15 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
             pcall(function() prompt:InputHoldEnd() end)
             if holdBarFrame then holdBarFrame.Visible = false end
             log(("held E %.2fs"):format(tick() - startT), C.dim)
-            if success() then return true, "e-hold" end
+            if success() then
+                if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
+                return true, "e-hold"
+            end
             task.wait(0.15)
-            if success() then return true, "e-hold-late" end
+            if success() then
+                if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
+                return true, "e-hold-late"
+            end
         end
     end
 
@@ -530,19 +557,31 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
     end
     local t0 = tick()
     while tick() - t0 < S.GrabTimeout do
-        if success() then S.ScanStats.grabWatcher = S.ScanStats.grabWatcher + 1 return true, "watcher" end
+        if success() then
+            S.ScanStats.grabWatcher = S.ScanStats.grabWatcher + 1
+            if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
+            return true, "watcher"
+        end
         task.wait(0.06)
     end
     S.ScanStats.grabFail = S.ScanStats.grabFail + 1
     return false, "timeout"
 end
 
+-- ═════════ MANUAL STEAL ═════════
 local function stealOne(item, holdBarFrame, holdBarFill)
     if not item or not item.obj or not item.obj.Parent then return false end
     if not getRoot() then return false end
+    if not S.SpawnPos then
+        notify("Спавн не задан — жми 📍", C.gold)
+        log("⚠ stealOne: SpawnPos = nil", C.red)
+        return false
+    end
+
     S.ScanStats.grabAttempt = S.ScanStats.grabAttempt + 1
     sound(SFX.tp)
 
+    -- TP к объекту
     local grabPos = item.pos + Vector3.new(0, 2, 0)
     tpTo(grabPos, true)
     task.wait(0.06)
@@ -550,6 +589,7 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     local r0 = getRoot()
     if r0 then pcall(function() r0.AssemblyLinearVelocity = Vector3.zero; r0.AssemblyAngularVelocity = Vector3.zero end) end
 
+    -- Snapshot тулов
     local knownTools = {}
     local ch0 = LP.Character; local hum0 = getHum(); local bp0 = getBP()
     if ch0 then for _, t in ipairs(ch0:GetChildren()) do if t:IsA("Tool") then knownTools[t] = true end end end
@@ -558,36 +598,19 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     local gotTool = false
     local tpAlreadyDone = false
 
-    -- ⚡ onToolArrived: жмём L → L-handler делает TP + страховка rawTPSpawn
+    -- ⚡ Watcher: как только Tool появился — rawTPSpawn СИНХРОННО
     local function onToolArrived(tool, source)
         if gotTool then return end
         gotTool = true
         if tpAlreadyDone then return end
         tpAlreadyDone = true
-
-        -- 1) Нажимаем L — UIS.InputBegan L-handler вызовет instantSpawnTP("L")
-        local sent = pressLKey()
-
-        -- 2) Fallback/страховка через 60мс
-        if not sent then
-            rawTPSpawn()
-        else
-            task.defer(function()
-                task.wait(0.06)
-                local r = getRoot()
-                if not r or not S.SpawnPos or (r.Position - (S.SpawnPos + Vector3.new(0,3,0))).Magnitude > 10 then
-                    rawTPSpawn()
-                end
-            end)
-        end
-
-        -- 3) Пометка + визуалы + лог
+        rawTPSpawn()
         S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
         visualGrabBurst()
         sound(SFX.ok)
         local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
-        log(("⚡ %s %s → L → СПАВН [%s]"):format(kindInfo.icon, tostring(tool and tool.Name or "?"), tostring(source or "?")), C.green)
-        pcall(function() showTPToast(tool and tool.Name or item.name, "L["..tostring(source or "?").."]") end)
+        log(("⚡ %s %s → TP via %s"):format(kindInfo.icon, tostring(tool and tool.Name or "?"), tostring(source or "?")), C.green)
+        pcall(function() showTPToast(tool and tool.Name or item.name, tostring(source or "?")) end)
     end
 
     local conns = {}
@@ -621,33 +644,19 @@ local function stealOne(item, holdBarFrame, holdBarFill)
             end
         end
     end))
-    table.insert(conns, RunService.Heartbeat:Connect(function()
-        if gotTool then return end
-        local chNow = LP.Character
-        if chNow then
-            for _, c in ipairs(chNow:GetChildren()) do
-                if c:IsA("Tool") and not knownTools[c] then knownTools[c] = true; onToolArrived(c, "hb-char"); return end
-            end
-        end
-        local bpNow = getBP()
-        if bpNow then
-            for _, c in ipairs(bpNow:GetChildren()) do
-                if c:IsA("Tool") and not knownTools[c] then knownTools[c] = true; onToolArrived(c, "hb-bp"); return end
-            end
-        end
-    end))
 
     local okG, why = grabAndVerify(item.obj, function() return gotTool end, holdBarFrame, holdBarFill)
 
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 
-    if okG and not tpAlreadyDone then
+    -- ⚡ Если Tool НЕ появился, но grab вернул успех (объект уничтожен / счётчик / destroy) — TP
+    if not tpAlreadyDone and (okG or gotTool) then
         tpAlreadyDone = true
-        if S.SpawnPos then
-            instantSpawnTP("end", true)
-            S.ScanStats.tpEndCount = S.ScanStats.tpEndCount + 1
-        end
-    elseif not gotTool and not okG then
+        instantSpawnTP(why or "grab-success", true)
+        S.ScanStats.tpEndCount = S.ScanStats.tpEndCount + 1
+        log(("✓ %s → TP via %s"):format(item.name, tostring(why or "?")), C.green)
+    elseif not okG and not gotTool then
+        -- провал — возврат на спавн с обычным визуалом
         if S.SpawnPos then instantSpawnTP("fail-return", false) end
     end
 
@@ -660,6 +669,7 @@ local function stealOne(item, holdBarFrame, holdBarFill)
         S.Fail = S.Fail + 1; sound(SFX.fail)
         log(("%s ✗ %s (%s) [%s]"):format(kindInfo.icon, item.name, fmtDist(item.dist), tostring(why)), C.red)
     end
+
     if not tpAlreadyDone and S.SpawnPos and S.PostReturnDelay > 0 then task.wait(S.PostReturnDelay) end
     return okG
 end
@@ -697,7 +707,7 @@ round(tpToast, 12); stroke(tpToast, C.green, 2, 0)
 mk("TextLabel", { Size = UDim2.new(0, 48, 1, 0), BackgroundTransparency = 1, Text = "⚡", TextColor3 = C.green,
     Font = Enum.Font.GothamBlack, TextSize = 24, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 201 }, tpToast)
 mk("TextLabel", { Size = UDim2.new(1, -48, 0, 20), Position = UDim2.new(0, 48, 0, 8),
-    BackgroundTransparency = 1, Text = "ВЗЯТО → L → SPAWN", TextColor3 = C.green,
+    BackgroundTransparency = 1, Text = "ВЗЯТО → SPAWN", TextColor3 = C.green,
     Font = Enum.Font.GothamBlack, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 201 }, tpToast)
 local tpToastSub = mk("TextLabel", { Size = UDim2.new(1, -48, 0, 14), Position = UDim2.new(0, 48, 0, 26),
     BackgroundTransparency = 1, Text = "", TextColor3 = C.text,
@@ -837,12 +847,12 @@ tg.Color = ColorSequence.new({
 tg.Parent = titleL
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v41", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v43", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
 mk("TextLabel", { Size = UDim2.new(0, 340, 0, 12), Position = UDim2.new(0, 58, 0, 30),
-    BackgroundTransparency = 1, Text = "AUTO-L → TP · RenderStepped · дальние сверху",
+    BackgroundTransparency = 1, Text = "manual · TP on grab · дальние сверху",
     TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
@@ -1364,7 +1374,6 @@ button(tabFarm, "✅  СОБРАТЬ ВЫБРАННОЕ", C.green, function()
             end
         end
         log(("═══ Готово: %d ✓ / %d ✗ ═══"):format(S.Total, S.Fail), C.accent)
-        log(("   TP: watcher=%d · end=%d"):format(S.ScanStats.tpWatcherCount, S.ScanStats.tpEndCount), C.cyan)
         S.Auto = false; S.AutoThread = nil
         if updateStatusBadge then updateStatusBadge() end
         notify(("Готово: %d ✓ / %d ✗"):format(S.Total, S.Fail), S.Fail == 0 and C.green or C.gold)
@@ -1425,14 +1434,23 @@ tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = S.CompactUI and UDim2.new(0, COMP_W, 0, COMP_H) or UDim2.new(0, WIN_W, 0, WIN_H)})
 
 switchTab("farm"); updItemList(); updateStatusBadge(); updateSelectedCount()
-notify("Kaisar v41 · AUTO-L → TP", C.green)
+notify("Kaisar v43 · manual · TP on grab", C.green)
 log("⌨ F1 · F2 · F3 · F4/F5 · L → спавн", C.cyan)
 
 task.delay(1.2, function()
     pcall(function()
+        -- гарантированный автоспавн при старте
+        if not S.SpawnPos then
+            if autoSpawn() then
+                pcall(updSpawnBadge)
+                log(("📍 автоспавн: %.0f,%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z), C.green)
+            else
+                log("⚠ SpawnLocation не найден — жми 📍 Запомнить вручную", C.gold)
+            end
+        end
+
         showLoadOverlay(); S.ScanStats._scanStart = tick()
         local n = scanAllProgressive(function(i, total, found) updateLoadProgress(i, total, found) end)
-        if not S.SpawnPos then if autoSpawn() then pcall(updSpawnBadge) end end
         hideLoadOverlay(); updItemList(); updateStatusBadge(); updateSelectedCount()
         if n > 0 then
             local bk = S.ScanStats.byKind
@@ -1443,5 +1461,5 @@ end)
 
 end)
 
-if ok then print("[Kaisar Lite v41] ✓ OK")
-else warn("[Kaisar Lite v41] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then print("[Kaisar Lite v43] ✓ OK")
+else warn("[Kaisar Lite v43] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
