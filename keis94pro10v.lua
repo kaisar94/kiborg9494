@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v40 — TP FIRST in watcher, RenderStepped, no post-grab delays
+-- Kaisar Lite v41 — auto-L press on tool arrival → TP via L-handler + fallback
 
-print("[Kaisar Lite v40] BOOT")
+print("[Kaisar Lite v41] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v40] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v41] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v40.json"
-local PROG = "kaisar_v40_progress.json"
-local SEL = "kaisar_v40_selected.json"
+local CFG = "kaisar_v41.json"
+local PROG = "kaisar_v41_progress.json"
+local SEL = "kaisar_v41_selected.json"
 
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
@@ -240,6 +240,17 @@ local function stopAFK() if S.afkThread then pcall(task.cancel, S.afkThread); S.
 
 local function getVIM() local ok2, v = pcall(function() return game:GetService("VirtualInputManager") end) return ok2 and v or nil end
 
+-- ⚡ Симулирует нажатие L — триггерит UIS.InputBegan L-handler
+local function pressLKey()
+    local vim = getVIM()
+    if not vim then return false end
+    local ok1 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.L, false, game) end)
+    task.defer(function()
+        pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.L, false, game) end)
+    end)
+    return ok1
+end
+
 local function tpInstant(p)
     local r = getRoot(); if not r then return false, "нет root" end
     pcall(function() r.CFrame = CFrame.new(p) end)
@@ -335,7 +346,6 @@ local function visualGrabBurst()
     screenPulse(C.green, true)
 end
 
--- ⚡ СЫРОЙ TP (без визуалов) — вызывается ПЕРВЫМ в watcher
 local function rawTPSpawn()
     if not S.SpawnPos then return false end
     local r = getRoot(); if not r then return false end
@@ -426,7 +436,6 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
--- GRAB (без изменений от v39)
 local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
     if not o or not o.Parent then return false, "gone" end
     detCanPrompt()
@@ -549,23 +558,36 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     local gotTool = false
     local tpAlreadyDone = false
 
-    -- ⚡⚡⚡ onToolArrived: TP ПЕРВЫМ, до ВСЕГО
+    -- ⚡ onToolArrived: жмём L → L-handler делает TP + страховка rawTPSpawn
     local function onToolArrived(tool, source)
         if gotTool then return end
         gotTool = true
-        -- 1) МГНОВЕННЫЙ TP (сырой CFrame, без визуалов)
-        rawTPSpawn()
-        -- 2) Пометка
-        if not tpAlreadyDone then
-            tpAlreadyDone = true
-            S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
-            -- 3) Теперь визуалы и лог
-            visualGrabBurst()
-            sound(SFX.ok)
-            local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
-            log(("⚡ %s %s → СПАВН [%s]"):format(kindInfo.icon, tostring(tool and tool.Name or "?"), tostring(source or "?")), C.green)
-            pcall(function() showTPToast(tool and tool.Name or item.name, source or "?") end)
+        if tpAlreadyDone then return end
+        tpAlreadyDone = true
+
+        -- 1) Нажимаем L — UIS.InputBegan L-handler вызовет instantSpawnTP("L")
+        local sent = pressLKey()
+
+        -- 2) Fallback/страховка через 60мс
+        if not sent then
+            rawTPSpawn()
+        else
+            task.defer(function()
+                task.wait(0.06)
+                local r = getRoot()
+                if not r or not S.SpawnPos or (r.Position - (S.SpawnPos + Vector3.new(0,3,0))).Magnitude > 10 then
+                    rawTPSpawn()
+                end
+            end)
         end
+
+        -- 3) Пометка + визуалы + лог
+        S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
+        visualGrabBurst()
+        sound(SFX.ok)
+        local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
+        log(("⚡ %s %s → L → СПАВН [%s]"):format(kindInfo.icon, tostring(tool and tool.Name or "?"), tostring(source or "?")), C.green)
+        pcall(function() showTPToast(tool and tool.Name or item.name, "L["..tostring(source or "?").."]") end)
     end
 
     local conns = {}
@@ -584,7 +606,6 @@ local function stealOne(item, holdBarFrame, holdBarFill)
             if tool and tool:IsA("Tool") and not knownTools[tool] then knownTools[tool] = true; onToolArrived(tool, "equipped") end
         end))
     end
-    -- RenderStepped — срабатывает ДО кадра (быстрее Heartbeat)
     table.insert(conns, RunService.RenderStepped:Connect(function()
         if gotTool then return end
         local chNow = LP.Character
@@ -620,7 +641,6 @@ local function stealOne(item, holdBarFrame, holdBarFill)
 
     for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 
-    -- Если watcher не сработал, но grab успешен — TP fallback
     if okG and not tpAlreadyDone then
         tpAlreadyDone = true
         if S.SpawnPos then
@@ -640,7 +660,6 @@ local function stealOne(item, holdBarFrame, holdBarFill)
         S.Fail = S.Fail + 1; sound(SFX.fail)
         log(("%s ✗ %s (%s) [%s]"):format(kindInfo.icon, item.name, fmtDist(item.dist), tostring(why)), C.red)
     end
-    -- PostReturnDelay только если TP НЕ через watcher (fail-return уже отсидел своё)
     if not tpAlreadyDone and S.SpawnPos and S.PostReturnDelay > 0 then task.wait(S.PostReturnDelay) end
     return okG
 end
@@ -678,7 +697,7 @@ round(tpToast, 12); stroke(tpToast, C.green, 2, 0)
 mk("TextLabel", { Size = UDim2.new(0, 48, 1, 0), BackgroundTransparency = 1, Text = "⚡", TextColor3 = C.green,
     Font = Enum.Font.GothamBlack, TextSize = 24, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 201 }, tpToast)
 mk("TextLabel", { Size = UDim2.new(1, -48, 0, 20), Position = UDim2.new(0, 48, 0, 8),
-    BackgroundTransparency = 1, Text = "ВЗЯТО → SPAWN", TextColor3 = C.green,
+    BackgroundTransparency = 1, Text = "ВЗЯТО → L → SPAWN", TextColor3 = C.green,
     Font = Enum.Font.GothamBlack, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 201 }, tpToast)
 local tpToastSub = mk("TextLabel", { Size = UDim2.new(1, -48, 0, 14), Position = UDim2.new(0, 48, 0, 26),
     BackgroundTransparency = 1, Text = "", TextColor3 = C.text,
@@ -818,12 +837,12 @@ tg.Color = ColorSequence.new({
 tg.Parent = titleL
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v40", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v41", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
 mk("TextLabel", { Size = UDim2.new(0, 340, 0, 12), Position = UDim2.new(0, 58, 0, 30),
-    BackgroundTransparency = 1, Text = "TP-first · RenderStepped watcher · дальние сверху",
+    BackgroundTransparency = 1, Text = "AUTO-L → TP · RenderStepped · дальние сверху",
     TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
@@ -1406,7 +1425,7 @@ tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = S.CompactUI and UDim2.new(0, COMP_W, 0, COMP_H) or UDim2.new(0, WIN_W, 0, WIN_H)})
 
 switchTab("farm"); updItemList(); updateStatusBadge(); updateSelectedCount()
-notify("Kaisar v40 · TP-FIRST watcher", C.green)
+notify("Kaisar v41 · AUTO-L → TP", C.green)
 log("⌨ F1 · F2 · F3 · F4/F5 · L → спавн", C.cyan)
 
 task.delay(1.2, function()
@@ -1424,5 +1443,5 @@ end)
 
 end)
 
-if ok then print("[Kaisar Lite v40] ✓ OK")
-else warn("[Kaisar Lite v40] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then print("[Kaisar Lite v41] ✓ OK")
+else warn("[Kaisar Lite v41] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
