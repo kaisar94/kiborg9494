@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v48 — TP ТОЛЬКО когда Я взял (Character/Backpack или destroyed рядом)
+-- Kaisar Lite v49 — 6 каналов детекта, диагностика, guaranteed TP on pickup
 
-print("[Kaisar Lite v48] BOOT")
+print("[Kaisar Lite v49] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v48] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v49] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v48.json"
-local PROG = "kaisar_v48_progress.json"
-local SEL = "kaisar_v48_selected.json"
+local CFG = "kaisar_v49.json"
+local PROG = "kaisar_v49_progress.json"
+local SEL = "kaisar_v49_selected.json"
 
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
@@ -138,9 +138,15 @@ local S = {
     Minimized=false, CompactUI=false, Progress={}, ActiveTab="farm",
     SessionTaken=0,
     GlobalWatch = true,
-    PickupRadius = 25,  -- радиус подбора для проверки "моё ли это"
+    PickupRadius = 35,
     _lastTPAt = 0,
     _lastTPName = "",
+    _lastChannel = "",
+    _lastEventAt = 0,
+    _lastEventText = "",
+    _ePressedAt = 0,
+    _ePressedPos = nil,
+    Debug = true,
     Det={MinTPInterval=0.05, lastTP=0, lastPrompt=0, PromptCooldown=0.05},
     ScanStats={objects=0, found=0, time=0, tpAttempt=0, tpSuccess=0, tpFail=0, lastMethod="",
         grabAttempt=0, grabDestroyed=0, grabHeld=0, grabHoldDuration=0,
@@ -167,7 +173,7 @@ local function cfgSer()
         Speed={on=S.Speed.on,val=S.Speed.val}, Jump={on=S.Jump.on,val=S.Jump.val},
         God=S.God, AFK=S.AFK, ScanRange=S.ScanRange, PickupRadius=S.PickupRadius,
         SpawnPos=S.SpawnPos and {X=S.SpawnPos.X,Y=S.SpawnPos.Y,Z=S.SpawnPos.Z} or nil,
-        CompactUI=S.CompactUI, GlobalWatch=S.GlobalWatch,
+        CompactUI=S.CompactUI, GlobalWatch=S.GlobalWatch, Debug=S.Debug,
     })
 end
 local function cfgApply(c)
@@ -176,6 +182,7 @@ local function cfgApply(c)
     if type(c.Jump)=="table" then S.Jump.on=c.Jump.on==true; S.Jump.val=tonumber(c.Jump.val) or S.Jump.val end
     S.God = c.God == true; S.AFK = c.AFK ~= false
     S.GlobalWatch = c.GlobalWatch ~= false
+    S.Debug = c.Debug ~= false
     local sr2 = tonumber(c.ScanRange); if not sr2 or sr2 < 1000 then sr2 = 500000 end
     S.ScanRange = sr2
     S.PickupRadius = tonumber(c.PickupRadius) or S.PickupRadius
@@ -285,7 +292,7 @@ local function autoSpawn(silent)
     return false
 end
 
-local tpFlash, tpBurst, gui
+local tpFlash, tpBurst, gui, diagPanel, diagText
 
 local function screenPulse(col, big)
     pcall(function()
@@ -329,13 +336,30 @@ local function visualTPFlash(col)
     screenPulse(col, false)
 end
 
-local function forceTPSpawn(silent, isGrab)
+local function updateDiag(txt)
+    if diagText then
+        pcall(function() diagText.Text = txt end)
+    end
+end
+
+-- ⚡ МГНОВЕННЫЙ TP
+local function forceTPSpawn(silent, isGrab, channel)
     if not S.SpawnPos then
-        if not autoSpawn(silent) then return false end
+        if not autoSpawn(silent) then
+            log("⚠ forceTPSpawn: SpawnPos = nil", C.red)
+            return false
+        end
     end
     local char = LP.Character
-    if not char then return false end
+    if not char then
+        log("⚠ forceTPSpawn: Character = nil", C.red)
+        return false
+    end
+
     local spawnCF = CFrame.new(S.SpawnPos + Vector3.new(0, 3, 0))
+    local beforePos = nil
+    local r0 = char:FindFirstChild("HumanoidRootPart")
+    if r0 then beforePos = r0.Position end
 
     local function tryTP()
         local c = LP.Character
@@ -359,12 +383,24 @@ local function forceTPSpawn(silent, isGrab)
     task.delay(0.25, function() pcall(tryTP) end)
 
     S._lastTPAt = tick()
+    S._lastChannel = channel or "?"
     S.ScanStats.tpBackCount = S.ScanStats.tpBackCount + 1
+    S.ScanStats.tpSuccess = S.ScanStats.tpSuccess + 1
 
     if not silent then
         if isGrab then visualGrabBurst(); sound(SFX.ok)
         else visualTPFlash(C.cyan); sound(SFX.spawn) end
     end
+
+    -- проверка сдвига через 100мс
+    task.delay(0.1, function()
+        local r = getRoot()
+        if r and beforePos then
+            local moved = (r.Position - beforePos).Magnitude
+            log(("   ✓ TP сдвиг %.0f студ → теперь %.0f,%.0f,%.0f"):format(
+                moved, r.Position.X, r.Position.Y, r.Position.Z), C.cyan)
+        end
+    end)
     return true
 end
 
@@ -428,87 +464,244 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
--- ═════════ WATCHERS ═════════
-local eggWatches = {}    -- obj → true (взят под наблюдение)
-local eggConns = {}      -- obj → AncestryChanged connection
-local eggLastPos = {}    -- obj → Vector3 (последняя известная позиция)
-
--- Проверка "это моё?" — попал ли ко мне или уничтожен рядом
-local function isMine(obj, newParent)
-    local myChar = LP.Character
-    local myBP = getBP()
-    local pg = PlayerGui
-
-    if newParent then
-        -- 1) объект попал в мой Character (рука)
-        if myChar and (newParent == myChar or (typeof(newParent) == "Instance" and newParent:IsDescendantOf(myChar))) then
-            return true, "char"
-        end
-        -- 2) объект попал в мой Backpack
-        if myBP and (newParent == myBP or (typeof(newParent) == "Instance" and newParent:IsDescendantOf(myBP))) then
-            return true, "backpack"
-        end
-        -- 3) объект попал в PlayerGui / инвентарь UI
-        if pg and (newParent == pg or (typeof(newParent) == "Instance" and newParent:IsDescendantOf(pg))) then
-            return true, "gui"
-        end
-    else
-        -- destroyed — проверяем дистанцию "был ли я рядом"
-        local lastPos = eggLastPos[obj]
-        local root = getRoot()
-        if lastPos and root then
-            local dist = (root.Position - lastPos).Magnitude
-            if dist <= S.PickupRadius then
-                return true, ("near-destroy %.1fm"):format(dist)
-            else
-                return false, ("far %.1fm"):format(dist)
-            end
-        end
-    end
-    return false, "not-mine"
-end
-
-local function onEggChanged(obj, newParent, how)
-    if not obj then return end
-    if not eggWatches[obj] then return end
-
-    local name = obj.Name or "?"
-
-    -- проверка "это моё?"
-    local mine, reason = isMine(obj, newParent)
-
-    if not mine then
-        eggWatches[obj] = nil
-        local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
-        eggConns[obj] = nil
-        eggLastPos[obj] = nil
-        S.ScanStats.ignoredCount = S.ScanStats.ignoredCount + 1
-        log(("⏭ %s [%s] не моё (%s)"):format(tostring(name), tostring(how), tostring(reason)), C.dim)
-        return
-    end
-
-    -- МОЁ. Очистка watch
-    eggWatches[obj] = nil
-    local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
-    eggConns[obj] = nil
-    eggLastPos[obj] = nil
-
+-- ═════════ ОБЩИЙ TRIGGER: "Я взял" ═════════
+-- fired из ЛЮБОГО канала. Anti-spam 150мс. Никакой "Mine" проверки — если триггерится, значит взял.
+local function triggerPickup(name, channel)
     if not S.GlobalWatch then return end
-
-    if tick() - S._lastTPAt < 0.3 then
-        log(("⚡ %s (skip anti-spam)"):format(tostring(name)), C.dim)
+    if tick() - S._lastTPAt < 0.15 then
+        S._lastEventText = ("[skip %s]"):format(channel)
         return
     end
-
-    if not S.SpawnPos then autoSpawn(true) end
-    if not S.SpawnPos then log("⚠ SpawnPos = nil — жми 📍", C.red); return end
-
+    if not S.SpawnPos then
+        autoSpawn(true)
+        if not S.SpawnPos then
+            log("⚠ triggerPickup: SpawnPos = nil", C.red)
+            return
+        end
+    end
     S._lastTPAt = tick()
-    S._lastTPName = name
+    S._lastTPName = tostring(name or "?")
+    S._lastEventAt = tick()
+    S._lastEventText = ("%s via %s"):format(tostring(name), tostring(channel))
     S.ScanStats.globalTPCount = S.ScanStats.globalTPCount + 1
     S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
-    log(("⚡ %s [%s] → TP"):format(tostring(name), tostring(reason)), C.green)
-    task.spawn(function() forceTPSpawn(false, true) end)
+    log(("⚡ [%s] %s → TP"):format(tostring(channel), tostring(name)), C.green)
+    task.spawn(function() forceTPSpawn(false, true, channel) end)
+end
+
+-- ═════════ КАНАЛ 1: Humanoid.EquippedTool ═════════
+local function startChannel1_EquippedTool()
+    local function attach(ch)
+        if not ch then return end
+        local h = ch:FindFirstChildOfClass("Humanoid")
+        if not h then
+            ch.ChildAdded:Connect(function(c) if c:IsA("Humanoid") then startChannel1_EquippedTool() end end)
+            return
+        end
+        h.EquippedTool:Connect(function(tool)
+            if not tool then return end
+            if not tool:IsA("Tool") then return end
+            triggerPickup(tool.Name, "EquippedTool")
+        end)
+    end
+    if LP.Character then attach(LP.Character) end
+    LP.CharacterAdded:Connect(function(ch)
+        task.wait(0.3)
+        attach(ch)
+    end)
+end
+
+-- ═════════ КАНАЛ 2: Character.ChildAdded (Tool / Model / egg) ═════════
+local function startChannel2_CharChildAdded()
+    local function attach(ch)
+        if not ch then return end
+        local known = {}
+        for _, c in ipairs(ch:GetChildren()) do known[c] = true end
+        ch.ChildAdded:Connect(function(c)
+            if known[c] then return end
+            known[c] = true
+            if c:IsA("Tool") then
+                triggerPickup(c.Name, "char.Tool")
+            elseif c:IsA("Model") or c:IsA("BasePart") then
+                local nm = string.lower(c.Name or "")
+                if string.find(nm, "egg", 1, true) then
+                    triggerPickup(c.Name, "char.egg")
+                end
+            end
+        end)
+    end
+    if LP.Character then attach(LP.Character) end
+    LP.CharacterAdded:Connect(function(ch)
+        task.wait(0.3)
+        attach(ch)
+    end)
+end
+
+-- ═════════ КАНАЛ 3: Backpack.ChildAdded ═════════
+local function startChannel3_BackpackChildAdded()
+    local function attach(bp)
+        if not bp then return end
+        local known = {}
+        for _, c in ipairs(bp:GetChildren()) do known[c] = true end
+        bp.ChildAdded:Connect(function(c)
+            if known[c] then return end
+            known[c] = true
+            if c:IsA("Tool") then
+                triggerPickup(c.Name, "backpack.Tool")
+            end
+        end)
+    end
+    if getBP() then attach(getBP()) end
+    LP.ChildAdded:Connect(function(c)
+        if c.Name == "Backpack" or c:IsA("Backpack") then
+            task.wait(0.1)
+            attach(c)
+        end
+    end)
+end
+
+-- ═════════ КАНАЛ 4: Tool.Equipped signal (на каждом Tool) ═════════
+local toolEquippedConns = {}
+local function startChannel4_ToolEquipped()
+    local function watchTool(tool)
+        if not tool or not tool:IsA("Tool") then return end
+        if toolEquippedConns[tool] then return end
+        local ok2 = pcall(function()
+            local c = tool.Equipped:Connect(function()
+                triggerPickup(tool.Name, "Tool.Equipped")
+            end)
+            toolEquippedConns[tool] = c
+        end)
+    end
+    local function scanForTools()
+        local ch = LP.Character
+        if ch then for _, c in ipairs(ch:GetChildren()) do if c:IsA("Tool") then watchTool(c) end end end
+        local bp = getBP()
+        if bp then for _, c in ipairs(bp:GetChildren()) do if c:IsA("Tool") then watchTool(c) end end end
+    end
+    task.spawn(function()
+        while true do
+            task.wait(0.5)
+            pcall(scanForTools)
+        end
+    end)
+end
+
+-- ═════════ КАНАЛ 5: Polling Character:GetChildren (16мс) ═════════
+local function startChannel5_PollCharacter()
+    task.spawn(function()
+        local knownTools = {}
+        local knownModels = {}
+        -- начальный snapshot
+        local function snap()
+            local ch = LP.Character
+            if ch then
+                for _, c in ipairs(ch:GetChildren()) do
+                    if c:IsA("Tool") then knownTools[c] = true
+                    elseif c:IsA("Model") and isEggStr(c.Name) then knownModels[c] = true end
+                end
+            end
+        end
+        task.wait(2)
+        snap()
+        while true do
+            task.wait(0.016)
+            if not S.GlobalWatch then continue end
+            local ch = LP.Character
+            if not ch then continue end
+            for _, c in ipairs(ch:GetChildren()) do
+                if c:IsA("Tool") and not knownTools[c] then
+                    knownTools[c] = true
+                    triggerPickup(c.Name, "poll.Character.Tool")
+                elseif c:IsA("Model") and not knownModels[c] and isEggStr(c.Name) then
+                    knownModels[c] = true
+                    triggerPickup(c.Name, "poll.Character.egg")
+                end
+            end
+        end
+    end)
+end
+
+-- ═════════ КАНАЛ 6: Polling Backpack:GetChildren (16мс) ═════════
+local function startChannel6_PollBackpack()
+    task.spawn(function()
+        local knownTools = {}
+        local function snap()
+            local bp = getBP()
+            if bp then for _, c in ipairs(bp:GetChildren()) do if c:IsA("Tool") then knownTools[c] = true end end end
+        end
+        task.wait(2)
+        snap()
+        while true do
+            task.wait(0.016)
+            if not S.GlobalWatch then continue end
+            local bp = getBP()
+            if not bp then continue end
+            for _, c in ipairs(bp:GetChildren()) do
+                if c:IsA("Tool") and not knownTools[c] then
+                    knownTools[c] = true
+                    triggerPickup(c.Name, "poll.Backpack.Tool")
+                end
+            end
+        end
+    end)
+end
+
+-- ═════════ КАНАЛ 7: AncestryChanged на яйцах ═════════
+local eggWatches = {}
+local eggConns = {}
+local eggLastPos = {}
+
+local function onEggAncestryChange(obj, newParent)
+    if not obj then return end
+    if not eggWatches[obj] then return end
+    local name = obj.Name or "?"
+    local myChar = LP.Character
+    local myBP = getBP()
+
+    -- проверка 1: попал ко мне
+    if newParent and myChar and (newParent == myChar or newParent:IsDescendantOf(myChar)) then
+        eggWatches[obj] = nil
+        local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
+        eggConns[obj] = nil; eggLastPos[obj] = nil
+        triggerPickup(name, "ancestry.char")
+        return
+    end
+    if newParent and myBP and (newParent == myBP or newParent:IsDescendantOf(myBP)) then
+        eggWatches[obj] = nil
+        local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
+        eggConns[obj] = nil; eggLastPos[obj] = nil
+        triggerPickup(name, "ancestry.backpack")
+        return
+    end
+
+    -- проверка 2: destroyed и я рядом
+    if newParent == nil then
+        local lastPos = eggLastPos[obj]
+        local root = getRoot()
+        local near = false
+        local distText = "?"
+        if lastPos and root then
+            local dist = (root.Position - lastPos).Magnitude
+            distText = ("%.1fm"):format(dist)
+            near = dist <= S.PickupRadius
+        end
+        -- также проверяем: E-нажатие было недавно (< 1с)
+        local eRecent = (tick() - S._ePressedAt < 1.0)
+
+        eggWatches[obj] = nil
+        local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
+        eggConns[obj] = nil; eggLastPos[obj] = nil
+
+        if near then
+            triggerPickup(name, ("ancestry.near %s"):format(distText))
+        elseif eRecent then
+            triggerPickup(name, ("ancestry.afterE"):format())
+        else
+            S.ScanStats.ignoredCount = S.ScanStats.ignoredCount + 1
+            log(("⏭ %s destroyed далеко (%s)"):format(name, distText), C.dim)
+        end
+    end
 end
 
 local function watchEgg(obj)
@@ -520,7 +713,7 @@ local function watchEgg(obj)
     if p then eggLastPos[obj] = p end
     local conn = obj.AncestryChanged:Connect(function(_, newParent)
         if not eggWatches[obj] then return end
-        onEggChanged(obj, newParent, newParent == nil and "destroyed" or "moved")
+        onEggAncestryChange(obj, newParent)
     end)
     eggConns[obj] = conn
 end
@@ -536,7 +729,7 @@ local function watchAllItems()
     log(("🎯 watch %d объектов"):format(n), C.cyan)
 end
 
--- polling: обновляет lastPos, ловит destroy (быстрее чем AncestryChanged иногда)
+-- polling на позиции яиц (обновление lastPos + отлов destroy если AncestryChanged пропустил)
 local function startEggPolling()
     task.spawn(function()
         while true do
@@ -544,7 +737,7 @@ local function startEggPolling()
             if not S.GlobalWatch then continue end
             for obj in pairs(eggWatches) do
                 if not obj.Parent then
-                    onEggChanged(obj, nil, "poll-destroyed")
+                    onEggAncestryChange(obj, nil)
                 else
                     local p = objPos(obj)
                     if p then eggLastPos[obj] = p end
@@ -554,70 +747,17 @@ local function startEggPolling()
     end)
 end
 
--- бэкап: Character.ChildAdded на Tool/Model — сразу TP (точно моё, раз в Character)
-local function startCharWatcher()
-    local function attach(ch)
-        if not ch then return end
-        local known = {}
-        for _, c in ipairs(ch:GetChildren()) do known[c] = true end
-        ch.ChildAdded:Connect(function(c)
-            if not S.GlobalWatch then return end
-            if known[c] then return end
-            known[c] = true
-            -- Character.ChildAdded = В РУКЕ. Точно моё.
-            if not (c:IsA("Tool") or c:IsA("Model") or c:IsA("BasePart")) then return end
-            if eggWatches[c] then
-                onEggChanged(c, ch, "char-added")
-                return
+-- ═════════ КАНАЛ 8: E-key listener ═════════
+local function startChannel8_EKey()
+    UIS.InputBegan:Connect(function(i, gp)
+        if gp then return end
+        if i.KeyCode == Enum.KeyCode.E then
+            local r = getRoot()
+            if r then
+                S._ePressedAt = tick()
+                S._ePressedPos = r.Position
             end
-            local nm = string.lower(c.Name or "")
-            if string.find(nm, "egg", 1, true) or c:IsA("Tool") then
-                if tick() - S._lastTPAt < 0.3 then return end
-                if not S.SpawnPos then autoSpawn(true) end
-                if not S.SpawnPos then return end
-                S._lastTPAt = tick()
-                S._lastTPName = c.Name
-                S.ScanStats.globalTPCount = S.ScanStats.globalTPCount + 1
-                log(("⚡ %s [char-added] → TP"):format(tostring(c.Name)), C.green)
-                task.spawn(function() forceTPSpawn(false, true) end)
-            end
-        end)
-    end
-
-    if LP.Character then attach(LP.Character) end
-    LP.CharacterAdded:Connect(function(ch)
-        task.wait(0.3)
-        attach(ch)
-    end)
-end
-
--- EquippedTool
-local function startEquipWatcher()
-    local function attach(ch)
-        if not ch then return end
-        local h = ch:FindFirstChildOfClass("Humanoid")
-        if not h then
-            ch.ChildAdded:Connect(function(c) if c:IsA("Humanoid") then startEquipWatcher() end end)
-            return
         end
-        h.EquippedTool:Connect(function(tool)
-            if not S.GlobalWatch then return end
-            if not tool or not tool:IsA("Tool") then return end
-            if tick() - S._lastTPAt < 0.3 then return end
-            if not S.SpawnPos then autoSpawn(true) end
-            if not S.SpawnPos then return end
-            S._lastTPAt = tick()
-            S._lastTPName = tool.Name
-            S.ScanStats.globalTPCount = S.ScanStats.globalTPCount + 1
-            log(("⚡ EQUIPPED %s → TP"):format(tostring(tool.Name)), C.green)
-            task.spawn(function() forceTPSpawn(false, true) end)
-        end)
-    end
-
-    if LP.Character then attach(LP.Character) end
-    LP.CharacterAdded:Connect(function(ch)
-        task.wait(0.3)
-        attach(ch)
     end)
 end
 
@@ -712,7 +852,7 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     task.wait(0.05)
 
     local okG, why = grabAndVerify(item.obj, holdBarFrame, holdBarFill)
-    task.wait(0.15)
+    task.wait(0.3)  -- шанс каналам сработать
 
     local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
     if okG then
@@ -734,6 +874,53 @@ tpFlash = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0)
     BackgroundColor3 = C.cyan, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 150 }, gui)
 tpBurst = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
     BackgroundColor3 = C.green, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 152 }, gui)
+
+-- ДИАГНОСТИКА (правый нижний угол)
+diagPanel = mk("Frame", {
+    Size = UDim2.new(0, 320, 0, 100),
+    Position = UDim2.new(1, -330, 1, -110),
+    BackgroundColor3 = C.bgDeep, BackgroundTransparency = 0.15,
+    BorderSizePixel = 0, ZIndex = 165, Visible = true,
+}, gui)
+round(diagPanel, 8); stroke(diagPanel, C.green, 2, 0)
+diagText = mk("TextLabel", {
+    Size = UDim2.new(1, -16, 1, -16), Position = UDim2.new(0, 8, 0, 8),
+    BackgroundTransparency = 1, Text = "",
+    TextColor3 = C.green, Font = Enum.Font.Code, TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+    TextWrapped = true, RichText = true, ZIndex = 166,
+}, diagPanel)
+
+task.spawn(function()
+    while true do
+        task.wait(0.15)
+        if not diagPanel or not diagPanel.Parent then break end
+        if not S.Debug then
+            pcall(function() diagPanel.Visible = false end)
+            continue
+        end
+        pcall(function() diagPanel.Visible = true end)
+        local ch = LP.Character
+        local toolsInChar = {}
+        if ch then for _, c in ipairs(ch:GetChildren()) do if c:IsA("Tool") then table.insert(toolsInChar, c.Name) end end end
+        local toolsInBP = {}
+        local bp = getBP()
+        if bp then for _, c in ipairs(bp:GetChildren()) do if c:IsA("Tool") then table.insert(toolsInBP, c.Name) end end end
+        local spawnTxt = S.SpawnPos and ("%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Z) or "NIL"
+        local posTxt = "?"
+        local r = getRoot()
+        if r then posTxt = ("%.0f,%.0f"):format(r.Position.X, r.Position.Z) end
+        updateDiag(('<font color="#%s">GW:%s</font> | 📍%s | 👤%s | 🖐%d 🎒%d\nlast: <font color="#%s">%s</font>\nlastTool: %s'):format(
+            S.GlobalWatch and "34c759" or "ef4444",
+            S.GlobalWatch and "ON" or "OFF",
+            spawnTxt, posTxt,
+            #toolsInChar, #toolsInBP,
+            tick() - S._lastTPAt < 2 and "34c759" or "a0a0b8",
+            S._lastEventText or "—",
+            toolsInChar[1] or toolsInBP[1] or "—"
+        ))
+    end
+end)
 
 local holdBarFrame = mk("Frame", {
     Size = UDim2.new(0, 300, 0, 14), Position = UDim2.new(0.5, -150, 1, -80),
@@ -825,7 +1012,7 @@ local titleL = mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDi
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v48", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v49", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -1098,18 +1285,18 @@ local function mkSpawnBtn(text, col, cb)
 end
 mkSpawnBtn("📍 Запомнить", C.accent2, function() if rememberSpawn() then updSpawnBadge(); notify("Спавн сохранён", C.green) end end)
 mkSpawnBtn("🎯 Найти", C.accent, function() if autoSpawn() then updSpawnBadge(); notify("SpawnLocation найден", C.green) else notify("SpawnLocation нет", C.gold) end end)
-mkSpawnBtn("↩ На спавн [L]", C.cyan, function() if forceTPSpawn(false, false) then notify("На спавне", C.cyan) else notify("Спавн не задан", C.gold) end end)
+mkSpawnBtn("↩ На спавн [L]", C.cyan, function() if forceTPSpawn(false, false, "manual") then notify("На спавне", C.cyan) else notify("Спавн не задан", C.gold) end end)
 
-section(tabFarm, "TP когда Я взял", "⚡", ord, C.green); ord = ord + 1
-local gwBadge = badge(tabFarm, "⚡ TP ON — возьми сам = TP", C.green, ord); ord = ord + 1
-toggle(tabFarm, "TP когда Я взял (не чужое)", S.GlobalWatch, function(on)
+section(tabFarm, "TP когда подобрал", "⚡", ord, C.green); ord = ord + 1
+local gwBadge = badge(tabFarm, "⚡ TP ON — 6 каналов детекта", C.green, ord); ord = ord + 1
+toggle(tabFarm, "TP при подборе (глобально)", S.GlobalWatch, function(on)
     S.GlobalWatch = on
     saveCfg()
     if on then
-        gwBadge.Text = "⚡ TP ON — возьми сам = TP"
+        gwBadge.Text = "⚡ TP ON — 6 каналов детекта"
         gwBadge.TextColor3 = C.green
         local s = gwBadge:FindFirstChildOfClass("UIStroke"); if s then pcall(function() s.Color = C.green end) end
-        log("⚡ TP watcher ВКЛ (только моё)", C.green)
+        log("⚡ TP watcher ВКЛ", C.green)
     else
         gwBadge.Text = "⏸ TP OFF"
         gwBadge.TextColor3 = C.dim
@@ -1117,7 +1304,8 @@ toggle(tabFarm, "TP когда Я взял (не чужое)", S.GlobalWatch, fu
         log("⏸ TP watcher ВЫКЛ", C.gold)
     end
 end, ord); ord = ord + 1
-slider(tabFarm, "Радиус подбора (студ)", 5, 60, S.PickupRadius, function(v) S.PickupRadius = math.floor(v); saveCfg() end, ord); ord = ord + 1
+slider(tabFarm, "Радиус подбора (студ)", 5, 80, S.PickupRadius, function(v) S.PickupRadius = math.floor(v); saveCfg() end, ord); ord = ord + 1
+toggle(tabFarm, "Показать диагностику", S.Debug, function(on) S.Debug = on; saveCfg() end, ord); ord = ord + 1
 
 section(tabFarm, "Сканер", "🔍", ord, C.neon); ord = ord + 1
 slider(tabFarm, "Радиус (м)", 1000, 500000, S.ScanRange, function(v) S.ScanRange = math.floor(v); saveCfg() end, ord); ord = ord + 1
@@ -1270,7 +1458,7 @@ UIS.InputBegan:Connect(function(i, gp)
     if i.KeyCode == Enum.KeyCode.L then pcall(function()
         if not S.SpawnPos then autoSpawn() end
         if not S.SpawnPos then notify("Спавн не задан — жми 📍", C.gold); return end
-        if forceTPSpawn(false, false) then log("⌨ L → спавн", C.cyan) end
+        if forceTPSpawn(false, false, "L-key") then log("⌨ L → спавн", C.cyan) end
     end) end
 end)
 
@@ -1282,17 +1470,14 @@ tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
 
 switchTab("farm"); updItemList(); updateStatusBadge()
-notify("Kaisar v48 · TP только когда Я взял", C.green)
-log("⚡ Возьми сам → TP. Чужие подборы игнор.", C.green)
+notify("Kaisar v49 · 6 каналов детекта", C.green)
 
 task.spawn(function()
     task.wait(0.5)
     if not S.SpawnPos then
-        if autoSpawn() then pcall(updSpawnBadge)
-        else log("⚠ SpawnLocation не найден — жми 📍 Запомнить", C.gold) end
+        if autoSpawn() then pcall(updSpawnBadge) else log("⚠ SpawnLocation не найден — 📍 вручную", C.gold) end
     else
         pcall(updSpawnBadge)
-        log(("📍 спавн: %.0f,%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z), C.green)
     end
 
     task.wait(0.5)
@@ -1301,19 +1486,25 @@ task.spawn(function()
         local n = scanAllProgressive(function(i, total, found) updateLoadProgress(i, total, found) end)
         hideLoadOverlay(); updItemList(); updateStatusBadge()
         watchAllItems()
-        if n > 0 then
-            local bk = S.ScanStats.byKind
-            notify(("Найдено %d: 🥚%d 🔘%d 👆%d 🛠%d"):format(n, bk.egg, bk.prompt, bk.click, bk.tool), C.green)
-        end
     end)
 
+    -- ЗАПУСК ВСЕХ КАНАЛОВ
+    startChannel1_EquippedTool()
+    startChannel2_CharChildAdded()
+    startChannel3_BackpackChildAdded()
+    startChannel4_ToolEquipped()
+    startChannel5_PollCharacter()
+    startChannel6_PollBackpack()
     startEggPolling()
-    startCharWatcher()
-    startEquipWatcher()
-    log("⚡ Готов. Возьми сам → TP. Радиус проверки: "..S.PickupRadius.." студ.", C.green)
+    startChannel8_EKey()
+
+    log("⚡ 6 каналов детекта запущены. Возьми что-нибудь в руку.", C.green)
+    log("   Humanoid.EquippedTool · Character.ChildAdded · Backpack.ChildAdded", C.cyan)
+    log("   Tool.Equipped · Poll Character 16мс · Poll Backpack 16мс", C.cyan)
+    log("   AncestryChanged · E-key listener", C.cyan)
 end)
 
 end)
 
-if ok then print("[Kaisar Lite v48] ✓ OK")
-else warn("[Kaisar Lite v48] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then print("[Kaisar Lite v49] ✓ OK")
+else warn("[Kaisar Lite v49] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
