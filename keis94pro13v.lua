@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v44 — autospawn everywhere, Heartbeat polling, TP on Tool OR destroy
+-- Kaisar Lite v45 — GLOBAL watcher: TP on any tool-grab or egg-destroy, anywhere
 
-print("[Kaisar Lite v44] BOOT")
+print("[Kaisar Lite v45] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v44] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v45] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v44.json"
-local PROG = "kaisar_v44_progress.json"
-local SEL = "kaisar_v44_selected.json"
+local CFG = "kaisar_v45.json"
+local PROG = "kaisar_v45_progress.json"
+local SEL = "kaisar_v45_selected.json"
 
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
@@ -70,8 +70,6 @@ local function fmtDist(d) if d >= 1000 then return ("%.1fkm"):format(d/1000) end
 local function getHum() local c = LP.Character; return c and c:FindFirstChildOfClass("Humanoid") end
 local function getRoot() local c = LP.Character; return c and c:FindFirstChild("HumanoidRootPart") end
 local function getBP() return LP:FindFirstChildOfClass("Backpack") end
-local function countBP() local n=0 local bp=getBP(); if bp then for _,c in ipairs(bp:GetChildren()) do if c:IsA("Tool") then n=n+1 end end end return n end
-local function countHand() local n=0 local ch=LP.Character; if ch then for _,c in ipairs(ch:GetChildren()) do if c:IsA("Tool") then n=n+1 end end end return n end
 local function objPos(o)
     local ok2, p = pcall(function()
         if o:IsA("BasePart") then return o.Position end
@@ -134,17 +132,20 @@ end
 
 local S = {
     Speed={on=false, val=100, conn=nil}, Jump={on=false, val=300, conn=nil},
-    God=false, godConn=nil, AFK=true, afkThread=nil, SpawnPos=nil, SpawnCF=nil,
+    God=false, godConn=nil, AFK=true, afkThread=nil, SpawnPos=nil,
     Items={}, Selected={}, ScanRange=500000,
     Auto=false, AutoThread=nil, Total=0, Fail=0,
-    GrabTimeout=10, MaxHoldDuration=15, PostReturnDelay=0.2,
+    GrabTimeout=10, MaxHoldDuration=15,
     Minimized=false, CompactUI=false, Progress={}, ActiveTab="farm",
-    SessionTaken=0, InstantSpawn=true,
+    SessionTaken=0,
+    GlobalWatch = true,  -- глобальный watcher включён
+    _lastTPAt = 0,
+    _lastTPName = "",
     Det={MinTPInterval=0.05, lastTP=0, lastPrompt=0, PromptCooldown=0.05},
     ScanStats={objects=0, found=0, time=0, tpAttempt=0, tpSuccess=0, tpFail=0, lastMethod="",
         grabAttempt=0, grabWatcher=0, grabFail=0, grabDestroyed=0, grabHeld=0, grabBP=0, grabHoldDuration=0,
         lastScanProgress=0, lastScanTotal=0, lastScanFound=0,
-        tpBackCount=0, tpWatcherCount=0, tpEndCount=0,
+        tpBackCount=0, tpWatcherCount=0, tpEndCount=0, globalTPCount=0,
         byKind={egg=0, prompt=0, click=0, tool=0}},
 }
 
@@ -165,21 +166,21 @@ local function cfgSer()
     return HttpSvc:JSONEncode({
         Speed={on=S.Speed.on,val=S.Speed.val}, Jump={on=S.Jump.on,val=S.Jump.val},
         God=S.God, AFK=S.AFK, ScanRange=S.ScanRange, GrabTimeout=S.GrabTimeout,
-        MaxHoldDuration=S.MaxHoldDuration, PostReturnDelay=S.PostReturnDelay, InstantSpawn=S.InstantSpawn,
+        MaxHoldDuration=S.MaxHoldDuration,
         SpawnPos=S.SpawnPos and {X=S.SpawnPos.X,Y=S.SpawnPos.Y,Z=S.SpawnPos.Z} or nil,
-        CompactUI=S.CompactUI,
+        CompactUI=S.CompactUI, GlobalWatch=S.GlobalWatch,
     })
 end
 local function cfgApply(c)
     if type(c)~="table" then return end
     if type(c.Speed)=="table" then S.Speed.on=c.Speed.on==true; S.Speed.val=tonumber(c.Speed.val) or S.Speed.val end
     if type(c.Jump)=="table" then S.Jump.on=c.Jump.on==true; S.Jump.val=tonumber(c.Jump.val) or S.Jump.val end
-    S.God = c.God == true; S.AFK = c.AFK ~= false; S.InstantSpawn = c.InstantSpawn ~= false
+    S.God = c.God == true; S.AFK = c.AFK ~= false
+    S.GlobalWatch = c.GlobalWatch ~= false
     local sr2 = tonumber(c.ScanRange); if not sr2 or sr2 < 1000 then sr2 = 500000 end
     S.ScanRange = sr2
     S.GrabTimeout = tonumber(c.GrabTimeout) or S.GrabTimeout
     S.MaxHoldDuration = tonumber(c.MaxHoldDuration) or S.MaxHoldDuration
-    S.PostReturnDelay = tonumber(c.PostReturnDelay) or S.PostReturnDelay
     if c.SpawnPos then pcall(function() S.SpawnPos=Vector3.new(c.SpawnPos.X,c.SpawnPos.Y,c.SpawnPos.Z) end) end
     S.CompactUI=c.CompactUI==true
 end
@@ -240,51 +241,34 @@ local function stopAFK() if S.afkThread then pcall(task.cancel, S.afkThread); S.
 
 local function getVIM() local ok2, v = pcall(function() return game:GetService("VirtualInputManager") end) return ok2 and v or nil end
 
-local function tpInstant(p)
-    local r = getRoot(); if not r then return false, "нет root" end
-    pcall(function() r.CFrame = CFrame.new(p) end)
-    task.wait(0.05)
-    local r2 = getRoot(); if not r2 then return false, "root утерян" end
-    if (r2.Position - p).Magnitude < 10 then
-        pcall(function() r2.AssemblyLinearVelocity = Vector3.zero end)
-        pcall(function() r2.AssemblyAngularVelocity = Vector3.zero end)
-        return true, "cframe"
-    end
-    pcall(function()
-        local dir = (p - r2.Position)
-        local dist = dir.Magnitude
-        if dist > 0.1 then r2.AssemblyLinearVelocity = dir.Unit * math.min(dist * 10, 500) end
-    end)
-    task.wait(0.1)
-    local r3 = getRoot()
-    if r3 and (r3.Position - p).Magnitude < 30 then
-        pcall(function() r3.AssemblyLinearVelocity = Vector3.zero end)
-        pcall(function() r3.AssemblyAngularVelocity = Vector3.zero end)
-        return true, "velocity"
-    end
-    local h = getHum()
-    if h then
-        pcall(function() h:MoveTo(p) end)
-        task.wait(0.25)
-        local r4 = getRoot()
-        if r4 and (r4.Position - p).Magnitude < 40 then
-            pcall(function() r4.AssemblyLinearVelocity = Vector3.zero end)
-            return true, "moveto"
-        end
-    end
-    return false, "fail"
-end
 local function tpTo(p, noJitter)
     if not p or not getRoot() then return false end
     detCanTP()
     S.ScanStats.tpAttempt = S.ScanStats.tpAttempt + 1
-    local ok2, method = tpInstant(p)
-    if ok2 then S.ScanStats.tpSuccess = S.ScanStats.tpSuccess + 1; S.ScanStats.lastMethod = method or "?"
-    else S.ScanStats.tpFail = S.ScanStats.tpFail + 1; S.ScanStats.lastMethod = tostring(method or "fail") end
-    return ok2
+    local r = getRoot()
+    pcall(function() r.CFrame = CFrame.new(p) end)
+    task.wait(0.05)
+    local r2 = getRoot()
+    if r2 and (r2.Position - p).Magnitude < 10 then
+        pcall(function() r2.AssemblyLinearVelocity = Vector3.zero; r2.AssemblyAngularVelocity = Vector3.zero end)
+        S.ScanStats.tpSuccess = S.ScanStats.tpSuccess + 1
+        S.ScanStats.lastMethod = "cframe"
+        return true
+    end
+    local h = getHum()
+    if h then pcall(function() h:MoveTo(p) end) end
+    task.wait(0.2)
+    local r3 = getRoot()
+    if r3 and (r3.Position - p).Magnitude < 40 then
+        pcall(function() r3.AssemblyLinearVelocity = Vector3.zero end)
+        S.ScanStats.tpSuccess = S.ScanStats.tpSuccess + 1
+        S.ScanStats.lastMethod = "moveto"
+        return true
+    end
+    S.ScanStats.tpFail = S.ScanStats.tpFail + 1
+    return false
 end
 
--- ⚡ Автоспавн — ищем SpawnLocation, если нет — текущая позиция
 local function detectSpawnLoc()
     local sp = WS:FindFirstChildOfClass("SpawnLocation")
     if sp then return sp.Position end
@@ -331,6 +315,17 @@ local function screenPulse(col, big)
     end)
 end
 
+local function visualGrabBurst()
+    pcall(function()
+        if not tpBurst then return end
+        tpBurst.BackgroundColor3 = C.green
+        tpBurst.BackgroundTransparency = 0.25
+        TweenSvc:Create(tpBurst, TweenInfo.new(0.45, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+            {BackgroundTransparency = 1}):Play()
+    end)
+    screenPulse(C.green, true)
+end
+
 local function visualTPFlash(col)
     col = col or C.cyan
     pcall(function()
@@ -343,31 +338,26 @@ local function visualTPFlash(col)
     screenPulse(col, false)
 end
 
-local function visualGrabBurst()
-    pcall(function()
-        if not tpBurst then return end
-        tpBurst.BackgroundColor3 = C.green
-        tpBurst.BackgroundTransparency = 0.25
-        TweenSvc:Create(tpBurst, TweenInfo.new(0.45, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-            {BackgroundTransparency = 1}):Play()
-    end)
-    screenPulse(C.green, true)
-end
-
--- ⚡ СИНХРОННЫЙ TP: PivotTo + CFrame + 4 retry
-local function rawTPSpawn(silent)
+-- ⚡ МГНОВЕННЫЙ TP: PivotTo + CFrame root + 3 retry. Никаких флагов блокировки.
+local function forceTPSpawn(silent, isGrab)
     if not S.SpawnPos then
-        if not silent then log("⚠ rawTPSpawn: SpawnPos = nil", C.red) end
+        if not autoSpawn(silent) then
+            if not silent then log("⚠ forceTPSpawn: SpawnPos = nil", C.red) end
+            return false
+        end
+    end
+    local char = LP.Character
+    if not char then
+        if not silent then log("⚠ forceTPSpawn: Character = nil", C.red) end
         return false
     end
     local spawnCF = CFrame.new(S.SpawnPos + Vector3.new(0, 3, 0))
 
     local function tryTP()
-        local char = LP.Character
-        if not char then return false end
-        -- PivotTo — двигает всю модель целиком (надёжнее root.CFrame)
-        local okPivot = pcall(function() char:PivotTo(spawnCF) end)
-        local r = char:FindFirstChild("HumanoidRootPart")
+        local c = LP.Character
+        if not c then return false end
+        pcall(function() c:PivotTo(spawnCF) end)
+        local r = c:FindFirstChild("HumanoidRootPart")
         if r then
             pcall(function()
                 r.CFrame = spawnCF
@@ -375,43 +365,34 @@ local function rawTPSpawn(silent)
                 r.AssemblyAngularVelocity = Vector3.zero
             end)
         end
-        return okPivot or (r ~= nil)
+        return true
     end
 
-    local ok1 = tryTP()
-    if not ok1 then
-        if not silent then log("⚠ rawTPSpawn: нет Character/Root", C.red) end
-        return false
-    end
-
-    -- Retry через дефер на случай античит-отката
+    tryTP()
     task.defer(function() pcall(tryTP) end)
-    task.delay(0.05, function() pcall(tryTP) end)
-    task.delay(0.15, function() pcall(tryTP) end)
-    task.delay(0.3, function() pcall(tryTP) end)
+    task.delay(0.03, function() pcall(tryTP) end)
+    task.delay(0.1, function() pcall(tryTP) end)
+    task.delay(0.25, function() pcall(tryTP) end)
+
+    S._lastTPAt = tick()
+    S.ScanStats.tpBackCount = S.ScanStats.tpBackCount + 1
 
     if not silent then
-        log(("⚡ rawTPSpawn → %.0f,%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z), C.cyan)
+        if isGrab then visualGrabBurst(); sound(SFX.ok)
+        else visualTPFlash(C.cyan); sound(SFX.spawn) end
+        log(("⚡ TP → %.0f,%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z), C.green)
     end
-    S.ScanStats.tpBackCount = S.ScanStats.tpBackCount + 1
     return true
 end
 
-local function instantSpawnTP(reason, isGrabSuccess, silent)
-    if not rawTPSpawn(silent) then return false end
-    if isGrabSuccess then visualGrabBurst(); sound(SFX.ok)
-    else visualTPFlash(C.cyan); sound(SFX.spawn) end
-    return true
+local function instantSpawnTP(reason, silent)
+    return forceTPSpawn(silent, false)
 end
 
--- ═══ CharacterAdded: автоспавн после респавна ═══
 LP.CharacterAdded:Connect(function()
     task.wait(0.6)
     if S.God then startGod() end
-    -- Пересчитать спавн на случай если старый был невалидный
-    if not S.SpawnPos then
-        autoSpawn()
-    end
+    if not S.SpawnPos then autoSpawn() end
 end)
 task.delay(1, function()
     if S.God then startGod() end
@@ -468,13 +449,10 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
-local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
-    if not o or not o.Parent then return false, "gone" end
+-- ═════════ GRAB (только для кнопки "Взять") ═════════
+local function grabAndVerify(o, holdBarFrame, holdBarFill, killed)
+    if not o then return false, "nil" end
     detCanPrompt()
-    local beforeHand = countHand(); local beforeBP = countBP()
-    local beforeTotal = beforeHand + beforeBP
-    local function success() return (isWatcherDone and isWatcherDone()) or (countHand() + countBP()) > beforeTotal or not o.Parent end
-
     local prompts = {}
     pcall(function()
         for _, d in ipairs(o:GetDescendants()) do
@@ -494,13 +472,12 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
                 end
             end
         end)
-        task.wait(0.4)
-        if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
-        return success(), "click"
+        task.wait(0.5)
+        return true, "click"
     end
 
     for idx, prompt in ipairs(prompts) do
-        if success() then break end
+        if killed() then return true, "killed" end
         if not prompt.Parent or not prompt.Enabled then continue end
         local target = prompt.Parent
         if not target:IsA("BasePart") then
@@ -526,15 +503,14 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
         if API.fireproximityprompt then
             pcall(function() fireproximityprompt(prompt) end)
             local t0 = tick()
-            while tick() - t0 < 0.4 do if success() then break end task.wait(0.03) end
-            if success() then
+            while tick() - t0 < 0.4 do if killed() then break end task.wait(0.03) end
+            if killed() then
                 if holdBarFrame then holdBarFrame.Visible = false end
-                if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
                 return true, "fireprompt"
             end
         end
 
-        if not success() then
+        if not killed() then
             pcall(function() prompt:InputHoldBegin() end)
             local vim = getVIM()
             local eDown = false
@@ -544,7 +520,7 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
             local startT = tick()
             local maxWait = holdDur + 0.5
             while tick() - startT < maxWait do
-                if success() then break end
+                if killed() then break end
                 if not prompt.Parent then break end
                 local pct = math.min(1, (tick() - startT) / holdDur)
                 if holdBarFill then pcall(function() holdBarFill.Size = UDim2.new(pct, 0, 1, 0) end) end
@@ -554,15 +530,9 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
             pcall(function() prompt:InputHoldEnd() end)
             if holdBarFrame then holdBarFrame.Visible = false end
             log(("held E %.2fs"):format(tick() - startT), C.dim)
-            if success() then
-                if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
-                return true, "e-hold"
-            end
+            if killed() then return true, "e-hold" end
             task.wait(0.15)
-            if success() then
-                if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
-                return true, "e-hold-late"
-            end
+            if killed() then return true, "e-hold-late" end
         end
     end
 
@@ -573,9 +543,8 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
     end
     local t0 = tick()
     while tick() - t0 < S.GrabTimeout do
-        if success() then
+        if killed() then
             S.ScanStats.grabWatcher = S.ScanStats.grabWatcher + 1
-            if not o.Parent then S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1 end
             return true, "watcher"
         end
         task.wait(0.06)
@@ -584,135 +553,51 @@ local function grabAndVerify(o, isWatcherDone, holdBarFrame, holdBarFill)
     return false, "timeout"
 end
 
--- ═════════ MANUAL STEAL ═════════
+-- ═════════ STEAL (кнопка "Взять") ═════════
 local function stealOne(item, holdBarFrame, holdBarFill)
     if not item or not item.obj or not item.obj.Parent then return false end
     if not getRoot() then return false end
+    if not S.SpawnPos then autoSpawn() end
     if not S.SpawnPos then
-        -- экстренный автоспавн
-        if not autoSpawn() then
-            notify("Спавн не задан — жми 📍", C.gold)
-            log("⚠ stealOne: SpawnPos = nil", C.red)
-            return false
-        end
+        notify("Спавн не задан — жми 📍", C.gold)
+        return false
     end
 
     S.ScanStats.grabAttempt = S.ScanStats.grabAttempt + 1
     sound(SFX.tp)
 
-    -- TP к объекту
     local grabPos = item.pos + Vector3.new(0, 2, 0)
     tpTo(grabPos, true)
-    task.wait(0.06)
+    task.wait(0.05)
 
-    local r0 = getRoot()
-    if r0 then pcall(function() r0.AssemblyLinearVelocity = Vector3.zero; r0.AssemblyAngularVelocity = Vector3.zero end) end
-
-    -- Snapshot тулов
-    local knownTools = {}
-    local ch0 = LP.Character; local hum0 = getHum(); local bp0 = getBP()
-    if ch0 then for _, t in ipairs(ch0:GetChildren()) do if t:IsA("Tool") then knownTools[t] = true end end end
-    if bp0 then for _, t in ipairs(bp0:GetChildren()) do if t:IsA("Tool") then knownTools[t] = true end end end
-
-    local gotTool = false
-    local tpAlreadyDone = false
     local objDestroyed = false
+    local killedFlag = false
 
-    -- ⚡ ГЛАВНОЕ: TP ПЕРВЫМ в callback'е
-    local function fireTP(source)
-        if tpAlreadyDone then return end
-        tpAlreadyDone = true
-        rawTPSpawn()
-        S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
-        visualGrabBurst()
-        sound(SFX.ok)
-        local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
-        log(("⚡ %s %s → TP [%s]"):format(kindInfo.icon, tostring(item.name), tostring(source or "?")), C.green)
-        pcall(function() showTPToast(item.name, tostring(source or "?")) end)
-    end
-
-    local function onToolArrived(tool, source)
-        if gotTool then return end
-        gotTool = true
-        fireTP(source)
-    end
-
-    local conns = {}
-
-    -- 1) Character.ChildAdded
-    if ch0 then
-        table.insert(conns, ch0.ChildAdded:Connect(function(c)
-            if c:IsA("Tool") and not knownTools[c] then knownTools[c] = true; onToolArrived(c, "char") end
-        end))
-    end
-    -- 2) Backpack.ChildAdded
-    if bp0 then
-        table.insert(conns, bp0.ChildAdded:Connect(function(c)
-            if c:IsA("Tool") and not knownTools[c] then knownTools[c] = true; onToolArrived(c, "bp") end
-        end))
-    end
-    -- 3) EquippedTool
-    if hum0 then
-        table.insert(conns, hum0.EquippedTool:Connect(function(tool)
-            if tool and tool:IsA("Tool") and not knownTools[tool] then knownTools[tool] = true; onToolArrived(tool, "equipped") end
-        end))
-    end
-    -- 4) AncestryChanged на самом объекте — яйцо уничтожено / вынуто из workspace
-    table.insert(conns, item.obj.AncestryChanged:Connect(function()
-        if not item.obj.Parent and not tpAlreadyDone then
+    -- AncestryChanged — надёжно ловит уничтожение объекта
+    local ancConn = item.obj.AncestryChanged:Connect(function()
+        if not item.obj.Parent then
             objDestroyed = true
-            S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1
-            fireTP("ancestry-destroyed")
+            killedFlag = true
         end
-    end))
-    -- 5) Heartbeat polling — самый надёжный канал
-    local pollStop = false
-    table.insert(conns, RunService.Heartbeat:Connect(function()
-        if pollStop or tpAlreadyDone then return end
-        -- Проверка 1: новый Tool в Character
-        local chNow = LP.Character
-        if chNow then
-            for _, c in ipairs(chNow:GetChildren()) do
-                if c:IsA("Tool") and not knownTools[c] then
-                    knownTools[c] = true
-                    onToolArrived(c, "hb-char")
-                    return
-                end
-            end
-        end
-        -- Проверка 2: новый Tool в Backpack
-        local bpNow = getBP()
-        if bpNow then
-            for _, c in ipairs(bpNow:GetChildren()) do
-                if c:IsA("Tool") and not knownTools[c] then
-                    knownTools[c] = true
-                    onToolArrived(c, "hb-bp")
-                    return
-                end
-            end
-        end
-        -- Проверка 3: объект уничтожен (яйцо поглощено)
+    end)
+
+    local function killed()
+        if killedFlag then return true end
         if not item.obj or not item.obj.Parent then
             objDestroyed = true
-            S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1
-            fireTP("hb-destroyed")
-            return
+            killedFlag = true
+            return true
         end
-    end))
+        return false
+    end
 
-    local okG, why = grabAndVerify(item.obj, function() return gotTool end, holdBarFrame, holdBarFill)
+    local okG, why = grabAndVerify(item.obj, holdBarFrame, holdBarFill, killed)
+    pcall(function() ancConn:Disconnect() end)
 
-    -- Останавливаем polling
-    pollStop = true
-    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-
-    -- Fallback: если grab успешен но TP не сработал — делаем TP сейчас
-    if not tpAlreadyDone and (okG or objDestroyed or gotTool) then
-        tpAlreadyDone = true
-        instantSpawnTP(why or "grab-success", true)
+    -- Если grab успешен или объект уничтожен → TP
+    if okG or objDestroyed then
+        forceTPSpawn(false, true)
         S.ScanStats.tpEndCount = S.ScanStats.tpEndCount + 1
-    elseif not okG and not gotTool and not objDestroyed then
-        if S.SpawnPos then instantSpawnTP("fail-return", false) end
     end
 
     local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
@@ -724,9 +609,107 @@ local function stealOne(item, holdBarFrame, holdBarFill)
         S.Fail = S.Fail + 1; sound(SFX.fail)
         log(("%s ✗ %s (%s) [%s]"):format(kindInfo.icon, item.name, fmtDist(item.dist), tostring(why)), C.red)
     end
-
-    if not tpAlreadyDone and S.SpawnPos and S.PostReturnDelay > 0 then task.wait(S.PostReturnDelay) end
     return okG
+end
+
+-- ═════════ ГЛОБАЛЬНЫЙ WATCHER ═════════
+-- Работает ВСЕГДА. Ловит любой новый Tool в Character/Backpack → TP на спавн.
+-- Ловит уничтожение любого яйца из списка → TP на спавн.
+-- Никаких кнопок, никакого "Взять". Ты просто жмёшь E, всё работает.
+local function startGlobalWatcher()
+    task.spawn(function()
+        local knownTools = {}
+        local knownEggs = {}  -- объект → true (какие яйца сейчас в мире)
+        local lastScan = 0
+
+        -- первичный снапшот
+        local function snapshot()
+            knownTools = {}
+            local ch = LP.Character
+            if ch then for _, c in ipairs(ch:GetChildren()) do if c:IsA("Tool") then knownTools[c] = true end end end
+            local bp = getBP()
+            if bp then for _, c in ipairs(bp:GetChildren()) do if c:IsA("Tool") then knownTools[c] = true end end end
+            knownEggs = {}
+            for _, it in ipairs(S.Items) do
+                if it.obj and it.obj.Parent then knownEggs[it.obj] = true end
+            end
+        end
+        task.wait(2)
+        snapshot()
+
+        while true do
+            task.wait(0.016)  -- ~60fps
+            if not S.GlobalWatch then continue end
+            if not S.SpawnPos then
+                autoSpawn(true)
+            end
+
+            -- 1) Новый Tool в Character или Backpack → TP
+            local newTool = nil
+            local newToolSource = nil
+            local ch = LP.Character
+            if ch then
+                for _, c in ipairs(ch:GetChildren()) do
+                    if c:IsA("Tool") and not knownTools[c] then
+                        knownTools[c] = true
+                        newTool = c
+                        newToolSource = "char"
+                        break
+                    end
+                end
+            end
+            if not newTool then
+                local bp = getBP()
+                if bp then
+                    for _, c in ipairs(bp:GetChildren()) do
+                        if c:IsA("Tool") and not knownTools[c] then
+                            knownTools[c] = true
+                            newTool = c
+                            newToolSource = "bp"
+                            break
+                        end
+                    end
+                end
+            end
+
+            if newTool and S.SpawnPos then
+                -- Anti-spam: 300мс между TP
+                if tick() - S._lastTPAt > 0.3 then
+                    S.ScanStats.globalTPCount = S.ScanStats.globalTPCount + 1
+                    S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
+                    S._lastTPName = newTool.Name
+                    log(("⚡ GLOBAL %s [%s] → TP"):format(tostring(newTool.Name), newToolSource), C.green)
+                    task.spawn(function() forceTPSpawn(false, true) end)
+                end
+                continue
+            end
+
+            -- 2) Яйцо из списка уничтожено → TP
+            for obj in pairs(knownEggs) do
+                if not obj.Parent then
+                    knownEggs[obj] = nil
+                    if S.SpawnPos and tick() - S._lastTPAt > 0.3 then
+                        S.ScanStats.globalTPCount = S.ScanStats.globalTPCount + 1
+                        S.ScanStats.grabDestroyed = S.ScanStats.grabDestroyed + 1
+                        S._lastTPName = obj.Name or "?"
+                        log(("⚡ GLOBAL destroyed %s → TP"):format(tostring(obj.Name or "?")), C.green)
+                        task.spawn(function() forceTPSpawn(false, true) end)
+                    end
+                    break
+                end
+            end
+
+            -- 3) Каждые 2 сек — обновить knownEggs если список изменился
+            if tick() - lastScan > 2 then
+                lastScan = tick()
+                for _, it in ipairs(S.Items) do
+                    if it.obj and it.obj.Parent and not knownEggs[it.obj] then
+                        knownEggs[it.obj] = true
+                    end
+                end
+            end
+        end
+    end)
 end
 
 local function stopSteal()
@@ -756,36 +739,6 @@ mk("TextLabel", { Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, -1, 
     BackgroundTransparency = 1, Text = "HOLD E", TextColor3 = C.cyan,
     Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 161 }, holdBarFrame)
 
-local tpToast = mk("Frame", { Size = UDim2.new(0, 220, 0, 48), Position = UDim2.new(0.5, -110, 0, 20),
-    BackgroundColor3 = C.card, BorderSizePixel = 0, ZIndex = 200, BackgroundTransparency = 1, Visible = false }, gui)
-round(tpToast, 12); stroke(tpToast, C.green, 2, 0)
-mk("TextLabel", { Size = UDim2.new(0, 48, 1, 0), BackgroundTransparency = 1, Text = "⚡", TextColor3 = C.green,
-    Font = Enum.Font.GothamBlack, TextSize = 24, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 201 }, tpToast)
-mk("TextLabel", { Size = UDim2.new(1, -48, 0, 20), Position = UDim2.new(0, 48, 0, 8),
-    BackgroundTransparency = 1, Text = "ВЗЯТО → SPAWN", TextColor3 = C.green,
-    Font = Enum.Font.GothamBlack, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 201 }, tpToast)
-local tpToastSub = mk("TextLabel", { Size = UDim2.new(1, -48, 0, 14), Position = UDim2.new(0, 48, 0, 26),
-    BackgroundTransparency = 1, Text = "", TextColor3 = C.text,
-    Font = Enum.Font.GothamMedium, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
-    TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 201 }, tpToast)
-
-local function showTPToast(itemName, method)
-    pcall(function()
-        tpToast.Visible = true; tpToast.BackgroundTransparency = 0.05
-        tpToast.Position = UDim2.new(0.5, -110, 0, -80)
-        tpToastSub.Text = tostring(itemName or "?").." ["..tostring(method or "?").."]"
-        TweenSvc:Create(tpToast, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-            {Position = UDim2.new(0.5, -110, 0, 24)}):Play()
-        task.delay(1.6, function()
-            pcall(function()
-                TweenSvc:Create(tpToast, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.In),
-                    {Position = UDim2.new(0.5, -110, 0, -80), BackgroundTransparency = 1}):Play()
-                task.wait(0.35); tpToast.Visible = false
-            end)
-        end)
-    end)
-end
-
 local loadOverlay = mk("Frame", {
     Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
     BackgroundColor3 = Color3.fromRGB(0,0,0), BackgroundTransparency = 0.4,
@@ -796,9 +749,6 @@ local loadCard = mk("Frame", {
     BackgroundColor3 = C.bg, BorderSizePixel = 0, ZIndex = 201,
 }, loadOverlay)
 round(loadCard, 16); stroke(loadCard, C.accent, 2, 0)
-local loadAccent = mk("Frame", { Size = UDim2.new(1, -8, 0, 4), Position = UDim2.new(0, 4, 0, 4),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 202 }, loadCard)
-round(loadAccent, 2); gradTri(loadAccent, C.accent, C.neon, C.cyan, 0)
 local loadIcon = mk("TextLabel", { Size = UDim2.new(0, 50, 0, 50), Position = UDim2.new(0, 20, 0, 24),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "🔍", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBlack, TextSize = 26, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 203 }, loadCard)
@@ -806,9 +756,6 @@ round(loadIcon, 12); gradTri(loadIcon, C.accent, C.neon, C.accent2, 135)
 local loadTitle = mk("TextLabel", { Size = UDim2.new(1, -90, 0, 26), Position = UDim2.new(0, 82, 0, 26),
     BackgroundTransparency = 1, Text = "Сканирую...", TextColor3 = C.text,
     Font = Enum.Font.GothamBlack, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
-mk("TextLabel", { Size = UDim2.new(1, -90, 0, 16), Position = UDim2.new(0, 82, 0, 52),
-    BackgroundTransparency = 1, Text = "весь workspace", TextColor3 = C.dim,
-    Font = Enum.Font.GothamMedium, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
 local loadProgBg = mk("Frame", { Size = UDim2.new(1, -40, 0, 10), Position = UDim2.new(0, 20, 0, 100),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 203 }, loadCard)
 round(loadProgBg, 5)
@@ -820,45 +767,31 @@ local loadCount = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 20), Position = 
 local loadFound = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 20), Position = UDim2.new(0, 20, 0, 140),
     BackgroundTransparency = 1, Text = "Найдено: 0", TextColor3 = C.gold,
     Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
-local loadKindBreakdown = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 18), Position = UDim2.new(0, 20, 0, 162),
-    BackgroundTransparency = 1, Text = "", TextColor3 = C.cyan,
-    Font = Enum.Font.GothamMedium, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
-local loadSpeed = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 16), Position = UDim2.new(0, 20, 0, 182),
-    BackgroundTransparency = 1, Text = "", TextColor3 = C.dim,
-    Font = Enum.Font.GothamMedium, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
 
 local function showLoadOverlay()
     pcall(function()
         loadOverlay.Visible = true; loadOverlay.BackgroundTransparency = 0.4
         loadProgFill.Size = UDim2.new(0, 0, 1, 0); loadCount.Text = "0 / 0"
-        loadFound.Text = "Найдено: 0"; loadKindBreakdown.Text = ""; loadSpeed.Text = ""; loadTitle.Text = "Сканирую..."
+        loadFound.Text = "Найдено: 0"; loadTitle.Text = "Сканирую..."
     end)
 end
 local function updateLoadProgress(i, total, found)
     pcall(function()
         local pct = total > 0 and (i/total) or 0
         loadProgFill.Size = UDim2.new(pct, 0, 1, 0)
-        loadCount.Text = ("%d / %d  (%.0f%%)"):format(i, total, pct*100)
+        loadCount.Text = ("%d / %d"):format(i, total)
         loadFound.Text = ("Найдено: %d"):format(found)
-        local bk = S.ScanStats.byKind
-        loadKindBreakdown.Text = ("🥚 %d · 🔘 %d · 👆 %d · 🛠 %d"):format(bk.egg or 0, bk.prompt or 0, bk.click or 0, bk.tool or 0)
-        if i > 0 and S.ScanStats._scanStart then
-            local elapsed = math.max(0.1, tick() - S.ScanStats._scanStart)
-            loadSpeed.Text = ("%d/сек"):format(math.floor(i/elapsed))
-        end
     end)
 end
 local function hideLoadOverlay()
     pcall(function()
         loadTitle.Text = "Готово!"; loadIcon.Text = "✓"; loadIcon.BackgroundColor3 = C.green
-        task.wait(0.4); tween(loadOverlay, TweenInfo.new(0.25), {BackgroundTransparency = 1})
         task.wait(0.3); loadOverlay.Visible = false
         loadTitle.Text = "Сканирую..."; loadIcon.Text = "🔍"; loadIcon.BackgroundColor3 = C.accent
     end)
 end
 
 local WIN_W, WIN_H = 480, 740
-local COMP_W, COMP_H = 420, 640
 local COLL_W, COLL_H = 280, 54
 
 local win = mk("Frame", { Size = UDim2.new(0, WIN_W, 0, WIN_H),
@@ -870,8 +803,6 @@ mk("Frame", { Size = UDim2.new(1, 24, 1, 24), Position = UDim2.new(0, -12, 0, -1
 
 local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C.card, BorderSizePixel = 0, ZIndex = 2 }, win)
 round(header, 16)
-mk("Frame", { Size = UDim2.new(1, 0, 0, 26), Position = UDim2.new(0, 0, 1, -26),
-    BackgroundColor3 = C.card, BorderSizePixel = 0, ZIndex = 2 }, header)
 local accentBar = mk("Frame", { Size = UDim2.new(1, -4, 0, 3), Position = UDim2.new(0, 2, 0, 0),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 5 }, header)
 round(accentBar, 2); gradTri(accentBar, C.accent, C.neon, C.cyan, 0)
@@ -879,37 +810,17 @@ round(accentBar, 2); gradTri(accentBar, C.accent, C.neon, C.cyan, 0)
 local logoF = mk("Frame", { Size = UDim2.new(0, 36, 0, 36), Position = UDim2.new(0, 12, 0, 10),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 3 }, header)
 round(logoF, 10); gradTri(logoF, C.accent, C.neon, C.accent2, 135)
-task.spawn(function()
-    while win.Parent do
-        pcall(function()
-            tween(logoF, TweenInfo.new(1.5, Enum.EasingStyle.Sine), {BackgroundColor3 = C.neon})
-            task.wait(1.5)
-            tween(logoF, TweenInfo.new(1.5, Enum.EasingStyle.Sine), {BackgroundColor3 = C.accent2})
-            task.wait(1.5)
-        end)
-    end
-end)
 mk("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "K",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 20, ZIndex = 4 }, logoF)
 
 local titleL = mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDim2.new(0, 58, 0, 8),
     BackgroundTransparency = 1, Text = "KAISAR", TextColor3 = C.text,
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
-local tg = Instance.new("UIGradient")
-tg.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, C.text), ColorSequenceKeypoint.new(0.5, C.neon), ColorSequenceKeypoint.new(1, C.cyan),
-})
-tg.Parent = titleL
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v44", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v45", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
-
-mk("TextLabel", { Size = UDim2.new(0, 340, 0, 12), Position = UDim2.new(0, 58, 0, 30),
-    BackgroundTransparency = 1, Text = "autospawn · Heartbeat polling · TP on grab",
-    TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 10,
-    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local statusL = mk("TextLabel", { Size = UDim2.new(0, 220, 0, 16), Position = UDim2.new(0, 12, 0.5, -8),
     BackgroundTransparency = 1, Text = "idle", TextColor3 = C.cyan,
@@ -924,10 +835,6 @@ local function mkHeaderBtn(text, x, col, cb)
     b.MouseButton1Click:Connect(function() pcall(cb) end)
     return b
 end
-mkHeaderBtn("◇", -92, C.accent, function()
-    S.CompactUI = not S.CompactUI; saveCfg()
-    if not S.Minimized then win.Size = S.CompactUI and UDim2.new(0, COMP_W, 0, COMP_H) or UDim2.new(0, WIN_W, 0, WIN_H) end
-end)
 local minBtn = mkHeaderBtn("−", -60, C.cyan, function() setMinimized(not S.Minimized) end)
 mkHeaderBtn("✕", -30, C.red, function() saveCfg(); saveSelected(); gui:Destroy() end).BackgroundColor3 = C.red
 
@@ -991,7 +898,7 @@ setMinimized = function(v)
         statusL.Visible = true; minBtn.Text = "+"
     else
         tween(win, TweenInfo.new(0.25, Enum.EasingStyle.Quart),
-            {Size = S.CompactUI and UDim2.new(0, COMP_W, 0, COMP_H) or UDim2.new(0, WIN_W, 0, WIN_H)})
+            {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
         contentHost.Visible = true; tabBar.Visible = true
         logoF.Visible = true; titleL.Visible = true; verBadge.Visible = true; progBg.Visible = true
         statusL.Visible = false; minBtn.Text = "−"
@@ -1185,7 +1092,26 @@ local function mkSpawnBtn(text, col, cb)
 end
 mkSpawnBtn("📍 Запомнить", C.accent2, function() if rememberSpawn() then updSpawnBadge(); notify("Спавн сохранён", C.green) end end)
 mkSpawnBtn("🎯 Найти", C.accent, function() if autoSpawn() then updSpawnBadge(); notify("SpawnLocation найден", C.green) else notify("SpawnLocation нет", C.gold) end end)
-mkSpawnBtn("↩ На спавн [L]", C.cyan, function() if instantSpawnTP("manual") then notify("На спавне", C.cyan) else notify("Спавн не задан", C.gold) end end)
+mkSpawnBtn("↩ На спавн [L]", C.cyan, function() if forceTPSpawn(false, false) then notify("На спавне", C.cyan) else notify("Спавн не задан", C.gold) end end)
+
+-- ГЛОБАЛЬНЫЙ WATCHER toggle
+section(tabFarm, "Авто-ТП при подборе", "⚡", ord, C.green); ord = ord + 1
+local gwBadge = badge(tabFarm, "⚡ GLOBAL ON — жми E на любой вещи", C.green, ord); ord = ord + 1
+local gwToggle = toggle(tabFarm, "Авто-ТП при подборе (глобально)", S.GlobalWatch, function(on)
+    S.GlobalWatch = on
+    saveCfg()
+    if on then
+        gwBadge.Text = "⚡ GLOBAL ON — жми E на любой вещи"
+        gwBadge.TextColor3 = C.green
+        local s = gwBadge:FindFirstChildOfClass("UIStroke"); if s then pcall(function() s.Color = C.green end) end
+        log("⚡ глобальный watcher ВКЛ — любая вещь → TP", C.green)
+    else
+        gwBadge.Text = "⏸ GLOBAL OFF"
+        gwBadge.TextColor3 = C.dim
+        local s = gwBadge:FindFirstChildOfClass("UIStroke"); if s then pcall(function() s.Color = C.dim end) end
+        log("⏸ глобальный watcher ВЫКЛ", C.gold)
+    end
+end, ord); ord = ord + 1
 
 section(tabFarm, "Сканер", "🔍", ord, C.neon); ord = ord + 1
 slider(tabFarm, "Радиус (м)", 1000, 500000, S.ScanRange, function(v) S.ScanRange = math.floor(v); saveCfg() end, ord); ord = ord + 1
@@ -1215,60 +1141,6 @@ updateStatusBadge = function()
     else statusBadge.Text = "Нажми Сканировать"; statusBadge.TextColor3 = C.dim end
 end
 
-section(tabFarm, "Выбор", "✓", ord, C.green); ord = ord + 1
-local selCountBadge = badge(tabFarm, "Выбрано: 0", C.cyan, ord, 22); ord = ord + 1
-updateSelectedCount = function()
-    local total = #S.Items; local count = 0
-    for _, item in ipairs(S.Items) do if S.Selected[item.key] then count = count + 1 end end
-    if total == 0 then selCountBadge.Text = "Выбрано: 0 / 0"; selCountBadge.TextColor3 = C.dim
-    else selCountBadge.Text = ("Выбрано: %d / %d"):format(count, total); selCountBadge.TextColor3 = count > 0 and C.green or C.gold end
-end
-
-local selRow1 = mk("Frame", { Size = UDim2.new(1,0,0,30), BackgroundTransparency = 1, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
-ord = ord + 1
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, selRow1)
-local selRow2 = mk("Frame", { Size = UDim2.new(1,0,0,30), BackgroundTransparency = 1, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
-ord = ord + 1
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, selRow2)
-
-local function mkSelBtn(parent, text, col, cb, width)
-    local b = mk("TextButton", { Size = UDim2.new(width or 1/2, -3, 1, 0), BackgroundColor3 = col, BackgroundTransparency = 0.85,
-        BorderSizePixel = 0, Text = text, TextColor3 = Color3.new(1,1,1),
-        Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true, ZIndex = 4 }, parent)
-    round(b, 7); stroke(b, col, 1, 0.3); b.MouseButton1Click:Connect(function() pcall(cb) end); return b
-end
-
-mkSelBtn(selRow1, "✓ Всё", C.green, function()
-    for _, item in ipairs(S.Items) do S.Selected[item.key] = true end
-    saveSelected(); updItemList(); updateSelectedCount(); notify("Выбрано всё", C.green)
-end)
-mkSelBtn(selRow1, "✗ Ничего", C.red, function()
-    for _, item in ipairs(S.Items) do S.Selected[item.key] = nil end
-    saveSelected(); updItemList(); updateSelectedCount(); notify("Снято всё", C.red)
-end)
-mkSelBtn(selRow2, "🥚", KIND_INFO.egg.color, function()
-    S.Selected = {}
-    for _, item in ipairs(S.Items) do if item.kind == "egg" then S.Selected[item.key] = true end end
-    saveSelected(); updItemList(); updateSelectedCount(); notify("Только яйца", C.gold)
-end, 1/4)
-mkSelBtn(selRow2, "🔘", KIND_INFO.prompt.color, function()
-    S.Selected = {}
-    for _, item in ipairs(S.Items) do if item.kind == "prompt" then S.Selected[item.key] = true end end
-    saveSelected(); updItemList(); updateSelectedCount(); notify("Только prompts", C.cyan)
-end, 1/4)
-mkSelBtn(selRow2, "👆", KIND_INFO.click.color, function()
-    S.Selected = {}
-    for _, item in ipairs(S.Items) do if item.kind == "click" then S.Selected[item.key] = true end end
-    saveSelected(); updItemList(); updateSelectedCount(); notify("Только clicks", C.accent)
-end, 1/4)
-mkSelBtn(selRow2, "🛠", KIND_INFO.tool.color, function()
-    S.Selected = {}
-    for _, item in ipairs(S.Items) do if item.kind == "tool" then S.Selected[item.key] = true end end
-    saveSelected(); updItemList(); updateSelectedCount(); notify("Только tools", C.green)
-end, 1/4)
-
 section(tabFarm, "Список (дальние сверху)", "📋", ord, C.gold); ord = ord + 1
 local listScroll = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,220), BackgroundColor3 = C.bgDeep,
     BorderSizePixel = 0, CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
@@ -1292,49 +1164,31 @@ updItemList = function()
     end
     for i, item in ipairs(S.Items) do
         local taken = S.Progress[item.key] == true
-        local selected = S.Selected[item.key] == true
         local kInfo = KIND_INFO[item.kind] or KIND_INFO.egg
         local row = mk("Frame", { Size = UDim2.new(1,0,0,34), BackgroundColor3 = C.card2, BorderSizePixel = 0, ZIndex = 4 }, listScroll)
         round(row, 6)
-        local rowStroke = stroke(row, selected and kInfo.color or C.border, 1, selected and 0 or 0.5)
+        stroke(row, C.border, 1, 0.5)
 
         mk("TextLabel", { Size = UDim2.new(0, 26, 1, 0), Position = UDim2.new(0, 2, 0, 0),
             BackgroundTransparency = 1, Text = "#"..i, TextColor3 = C.dim,
             Font = Enum.Font.GothamBold, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, row)
 
-        local cbox = mk("Frame", { Size = UDim2.new(0, 22, 0, 22), Position = UDim2.new(0, 30, 0.5, -11),
-            BackgroundColor3 = selected and C.green or C.bgDeep, BackgroundTransparency = selected and 0 or 0.3,
-            BorderSizePixel = 0, ZIndex = 5 }, row)
-        round(cbox, 5); stroke(cbox, selected and C.green or C.border2, 1, 0.3)
-        if selected then
-            mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "✓",
-                TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
-                TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, cbox)
-        end
-
-        local iconBg = mk("Frame", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(0, 56, 0.5, -13),
+        local iconBg = mk("Frame", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(0, 30, 0.5, -13),
             BackgroundColor3 = kInfo.color, BackgroundTransparency = 0.8, BorderSizePixel = 0, ZIndex = 5 }, row)
         round(iconBg, 6)
         mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = kInfo.icon,
             TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
             TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, iconBg)
 
-        if taken then
-            mk("TextLabel", { Size = UDim2.new(0, 14, 1, 0), Position = UDim2.new(0, 84, 0, 0),
-                BackgroundTransparency = 1, Text = "✓", TextColor3 = C.green,
-                Font = Enum.Font.GothamBlack, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, row)
-        end
-
-        local nameX = taken and 100 or 84
-        mk("TextLabel", { Size = UDim2.new(1, -340, 0, 16), Position = UDim2.new(0, nameX, 0, 2),
+        mk("TextLabel", { Size = UDim2.new(1, -260, 0, 16), Position = UDim2.new(0, 60, 0, 2),
             BackgroundTransparency = 1, Text = item.name,
-            TextColor3 = taken and C.green or (selected and C.text or C.text2),
+            TextColor3 = taken and C.green or C.text2,
             Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
 
         local subtitle = item.kind
         if item.action and item.action ~= "" then subtitle = subtitle.." · "..item.action end
-        mk("TextLabel", { Size = UDim2.new(1, -340, 0, 12), Position = UDim2.new(0, nameX, 0, 18),
+        mk("TextLabel", { Size = UDim2.new(1, -260, 0, 12), Position = UDim2.new(0, 60, 0, 18),
             BackgroundTransparency = 1, Text = subtitle, TextColor3 = kInfo.color,
             Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
@@ -1374,69 +1228,8 @@ updItemList = function()
                 updItemList(); updateStatusBadge(); updateSelectedCount()
             end)
         end)
-
-        local rowClick = mk("TextButton", { Size = UDim2.new(1, -180, 1, 0), Position = UDim2.new(0, 28, 0, 0),
-            BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 4 }, row)
-        rowClick.MouseButton1Click:Connect(function()
-            local cur = S.Selected[item.key] == true
-            S.Selected[item.key] = (not cur) or nil
-            saveSelected()
-            pcall(function()
-                cbox.BackgroundColor3 = (not cur) and C.green or C.bgDeep
-                cbox.BackgroundTransparency = (not cur) and 0 or 0.3
-                if not cur then
-                    if not cbox:FindFirstChildWhichIsA("TextLabel") then
-                        mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "✓",
-                            TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
-                            TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, cbox)
-                    end
-                else
-                    local check = cbox:FindFirstChildWhichIsA("TextLabel"); if check then check:Destroy() end
-                end
-                rowStroke.Color = (not cur) and kInfo.color or C.border
-                rowStroke.Transparency = (not cur) and 0 or 0.5
-            end)
-            updateSelectedCount()
-        end)
     end
 end
-
-section(tabFarm, "Сбор", "🚀", ord, C.green); ord = ord + 1
-button(tabFarm, "✅  СОБРАТЬ ВЫБРАННОЕ", C.green, function()
-    if S.Auto then notify("Уже идёт", C.gold); return end
-    if not S.SpawnPos then autoSpawn() end
-    if not S.SpawnPos then notify("Спавн не задан — нажми 📍", C.gold); return end
-    local queue = {}
-    for _, item in ipairs(S.Items) do
-        if S.Selected[item.key] and item.obj and item.obj.Parent and not S.Progress[item.key] then table.insert(queue, item) end
-    end
-    if #queue == 0 then notify("Ничего не выбрано", C.gold); return end
-    S.Auto = true; S.Total = 0; S.Fail = 0
-    S.ScanStats.tpBackCount = 0; S.ScanStats.tpWatcherCount = 0; S.ScanStats.tpEndCount = 0
-    if updateStatusBadge then updateStatusBadge() end
-    local total = #queue
-    log(("═══ Собираю %d ═══"):format(total), C.accent)
-    S.AutoThread = task.spawn(function()
-        for i, e in ipairs(queue) do
-            if not S.Auto then break end
-            if not e.obj or not e.obj.Parent then log(("skip %s"):format(e.name), C.dim)
-            else
-                pcall(function()
-                    progressBar.Size = UDim2.new(i/total, 0, 1, 0)
-                    if statusBadge then statusBadge.Text = ("⚙ %d/%d · %s"):format(i, total, e.name) end
-                end)
-                local kInfo = KIND_INFO[e.kind] or KIND_INFO.egg
-                log(("%d/%d %s %s (%s)"):format(i, total, kInfo.icon, e.name, fmtDist(e.dist)), C.cyan)
-                stealOne(e, holdBarFrame, holdBarFill)
-            end
-        end
-        log(("═══ Готово: %d ✓ / %d ✗ ═══"):format(S.Total, S.Fail), C.accent)
-        S.Auto = false; S.AutoThread = nil
-        if updateStatusBadge then updateStatusBadge() end
-        notify(("Готово: %d ✓ / %d ✗"):format(S.Total, S.Fail), S.Fail == 0 and C.green or C.gold)
-    end)
-end, ord, 50); ord = ord + 1
-button(tabFarm, "⏹  СТОП [F2]", C.red, function() stopSteal(); if updateStatusBadge then updateStatusBadge() end end, ord, 36); ord = ord + 1
 
 section(tabFarm, "Лог", "📜", ord, C.cyan); ord = ord + 1
 logLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,80), BackgroundColor3 = C.bgDeep,
@@ -1461,26 +1254,21 @@ toggle(tabSettings, "Godmode", S.God, function(on) S.God = on; saveCfg(); if on 
 section(tabSettings, "Утилиты", "🛡", ord, C.accent); ord = ord + 1
 toggle(tabSettings, "AFK-мод", S.AFK, function(on) S.AFK = on; saveCfg(); if on then startAFK() else stopAFK() end end, ord); ord = ord + 1
 
-section(tabSettings, "Grab тюнинг", "🎯", ord, C.neon); ord = ord + 1
-slider(tabSettings, "Grab timeout (с)", 3, 20, S.GrabTimeout, function(v) S.GrabTimeout = math.floor(v); saveCfg() end, ord); ord = ord + 1
-slider(tabSettings, "Макс HoldDuration (с)", 1, 30, S.MaxHoldDuration, function(v) S.MaxHoldDuration = math.floor(v); saveCfg() end, ord); ord = ord + 1
-slider(tabSettings, "Пауза после (с)", 0, 2, S.PostReturnDelay, function(v) S.PostReturnDelay = v; saveCfg() end, ord, 2); ord = ord + 1
 button(tabSettings, "🧹 Сброс прогресса", C.red, function()
-    S.Progress = {}; saveProg(); updItemList(); updateStatusBadge(); updateSelectedCount(); notify("Прогресс сброшен", C.red)
+    S.Progress = {}; saveProg(); updItemList(); updateStatusBadge(); notify("Прогресс сброшен", C.red)
 end, ord); ord = ord + 1
 badge(tabSettings, ("Executor: "..executorName()):sub(1, 40), C.dim, ord, 22)
 
 UIS.InputBegan:Connect(function(i, gp)
     if gp then return end
     if i.KeyCode == Enum.KeyCode.F1 then pcall(function() setMinimized(not S.Minimized) end) end
-    if i.KeyCode == Enum.KeyCode.F2 then pcall(function() stopSteal(); updateStatusBadge() end) end
     if i.KeyCode == Enum.KeyCode.F3 then pcall(doScan) end
     if i.KeyCode == Enum.KeyCode.F4 then pcall(function() switchTab("farm") end) end
     if i.KeyCode == Enum.KeyCode.F5 then pcall(function() switchTab("settings") end) end
     if i.KeyCode == Enum.KeyCode.L then pcall(function()
         if not S.SpawnPos then autoSpawn() end
         if not S.SpawnPos then notify("Спавн не задан — жми 📍", C.gold); return end
-        if instantSpawnTP("L") then log("⌨ L → спавн", C.cyan) end
+        if forceTPSpawn(false, false) then log("⌨ L → спавн", C.cyan) end
     end) end
 end)
 
@@ -1489,21 +1277,19 @@ if S.Jump.on then task.delay(0.3, function() setJump(true, S.Jump.val) end) end
 
 win.Size = UDim2.new(0, 0, 0, 0)
 tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-    {Size = S.CompactUI and UDim2.new(0, COMP_W, 0, COMP_H) or UDim2.new(0, WIN_W, 0, WIN_H)})
+    {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
 
-switchTab("farm"); updItemList(); updateStatusBadge(); updateSelectedCount()
-notify("Kaisar v44 · autospawn · TP on grab", C.green)
-log("⌨ F1 · F2 · F3 · F4/F5 · L → спавн", C.cyan)
+switchTab("farm"); updItemList(); updateStatusBadge()
+notify("Kaisar v45 · GLOBAL watcher ON", C.green)
+log("⚡ Любая вещь подобрана → TP на спавн АВТОМАТИЧЕСКИ", C.green)
+log("⌨ F3 скан · L → спавн · F1 свернуть", C.cyan)
 
--- ═══ АВТОСПАВН ПРИ СТАРТЕ (гарантированный) ═══
+-- Автоспавн при старте
 task.spawn(function()
     task.wait(0.5)
     if not S.SpawnPos then
-        if autoSpawn() then
-            pcall(updSpawnBadge)
-        else
-            log("⚠ SpawnLocation не найден — жми 📍 Запомнить вручную", C.gold)
-        end
+        if autoSpawn() then pcall(updSpawnBadge)
+        else log("⚠ SpawnLocation не найден — жми 📍 Запомнить вручную", C.gold) end
     else
         pcall(updSpawnBadge)
         log(("📍 спавн из сейва: %.0f,%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z), C.green)
@@ -1513,15 +1299,19 @@ task.spawn(function()
     pcall(function()
         showLoadOverlay(); S.ScanStats._scanStart = tick()
         local n = scanAllProgressive(function(i, total, found) updateLoadProgress(i, total, found) end)
-        hideLoadOverlay(); updItemList(); updateStatusBadge(); updateSelectedCount()
+        hideLoadOverlay(); updItemList(); updateStatusBadge()
         if n > 0 then
             local bk = S.ScanStats.byKind
             notify(("Найдено %d: 🥚%d 🔘%d 👆%d 🛠%d"):format(n, bk.egg, bk.prompt, bk.click, bk.tool), C.green)
         end
     end)
+
+    -- Запуск глобального watcher'а
+    startGlobalWatcher()
+    log("⚡ GLOBAL watcher активен — жми E на любой вещи", C.green)
 end)
 
 end)
 
-if ok then print("[Kaisar Lite v44] ✓ OK")
-else warn("[Kaisar Lite v44] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then print("[Kaisar Lite v45] ✓ OK")
+else warn("[Kaisar Lite v45] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
