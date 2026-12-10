@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v47 — TP on egg destroy/move (не Tool), AncestryChanged + polling
+-- Kaisar Lite v48 — TP ТОЛЬКО когда Я взял (Character/Backpack или destroyed рядом)
 
-print("[Kaisar Lite v47] BOOT")
+print("[Kaisar Lite v48] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v47] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v48] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v47.json"
-local PROG = "kaisar_v47_progress.json"
-local SEL = "kaisar_v47_selected.json"
+local CFG = "kaisar_v48.json"
+local PROG = "kaisar_v48_progress.json"
+local SEL = "kaisar_v48_selected.json"
 
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
@@ -138,13 +138,14 @@ local S = {
     Minimized=false, CompactUI=false, Progress={}, ActiveTab="farm",
     SessionTaken=0,
     GlobalWatch = true,
+    PickupRadius = 25,  -- радиус подбора для проверки "моё ли это"
     _lastTPAt = 0,
     _lastTPName = "",
     Det={MinTPInterval=0.05, lastTP=0, lastPrompt=0, PromptCooldown=0.05},
     ScanStats={objects=0, found=0, time=0, tpAttempt=0, tpSuccess=0, tpFail=0, lastMethod="",
         grabAttempt=0, grabDestroyed=0, grabHeld=0, grabHoldDuration=0,
         lastScanProgress=0, lastScanTotal=0, lastScanFound=0,
-        tpBackCount=0, tpWatcherCount=0, globalTPCount=0, eggsWatched=0,
+        tpBackCount=0, tpWatcherCount=0, globalTPCount=0, eggsWatched=0, ignoredCount=0,
         byKind={egg=0, prompt=0, click=0, tool=0}},
 }
 
@@ -164,7 +165,7 @@ local function sr(p) if not API.readfile then return nil end local ok2,d; pcall(
 local function cfgSer()
     return HttpSvc:JSONEncode({
         Speed={on=S.Speed.on,val=S.Speed.val}, Jump={on=S.Jump.on,val=S.Jump.val},
-        God=S.God, AFK=S.AFK, ScanRange=S.ScanRange,
+        God=S.God, AFK=S.AFK, ScanRange=S.ScanRange, PickupRadius=S.PickupRadius,
         SpawnPos=S.SpawnPos and {X=S.SpawnPos.X,Y=S.SpawnPos.Y,Z=S.SpawnPos.Z} or nil,
         CompactUI=S.CompactUI, GlobalWatch=S.GlobalWatch,
     })
@@ -177,6 +178,7 @@ local function cfgApply(c)
     S.GlobalWatch = c.GlobalWatch ~= false
     local sr2 = tonumber(c.ScanRange); if not sr2 or sr2 < 1000 then sr2 = 500000 end
     S.ScanRange = sr2
+    S.PickupRadius = tonumber(c.PickupRadius) or S.PickupRadius
     if c.SpawnPos then pcall(function() S.SpawnPos=Vector3.new(c.SpawnPos.X,c.SpawnPos.Y,c.SpawnPos.Z) end) end
     S.CompactUI=c.CompactUI==true
 end
@@ -239,7 +241,6 @@ local function getVIM() local ok2, v = pcall(function() return game:GetService("
 local function tpTo(p, noJitter)
     if not p or not getRoot() then return false end
     detCanTP()
-    S.ScanStats.tpAttempt = S.ScanStats.tpAttempt + 1
     local r = getRoot()
     pcall(function() r.CFrame = CFrame.new(p) end)
     task.wait(0.05)
@@ -328,7 +329,6 @@ local function visualTPFlash(col)
     screenPulse(col, false)
 end
 
--- ⚡ МГНОВЕННЫЙ TP
 local function forceTPSpawn(silent, isGrab)
     if not S.SpawnPos then
         if not autoSpawn(silent) then return false end
@@ -428,45 +428,99 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
--- ═════════ WATCH EGGS — AncestryChanged ═════════
-local eggWatches = {}  -- obj → original parent
-local eggConns = {}    -- obj → connection
+-- ═════════ WATCHERS ═════════
+local eggWatches = {}    -- obj → true (взят под наблюдение)
+local eggConns = {}      -- obj → AncestryChanged connection
+local eggLastPos = {}    -- obj → Vector3 (последняя известная позиция)
 
-local function onEggTaken(obj, how)
+-- Проверка "это моё?" — попал ли ко мне или уничтожен рядом
+local function isMine(obj, newParent)
+    local myChar = LP.Character
+    local myBP = getBP()
+    local pg = PlayerGui
+
+    if newParent then
+        -- 1) объект попал в мой Character (рука)
+        if myChar and (newParent == myChar or (typeof(newParent) == "Instance" and newParent:IsDescendantOf(myChar))) then
+            return true, "char"
+        end
+        -- 2) объект попал в мой Backpack
+        if myBP and (newParent == myBP or (typeof(newParent) == "Instance" and newParent:IsDescendantOf(myBP))) then
+            return true, "backpack"
+        end
+        -- 3) объект попал в PlayerGui / инвентарь UI
+        if pg and (newParent == pg or (typeof(newParent) == "Instance" and newParent:IsDescendantOf(pg))) then
+            return true, "gui"
+        end
+    else
+        -- destroyed — проверяем дистанцию "был ли я рядом"
+        local lastPos = eggLastPos[obj]
+        local root = getRoot()
+        if lastPos and root then
+            local dist = (root.Position - lastPos).Magnitude
+            if dist <= S.PickupRadius then
+                return true, ("near-destroy %.1fm"):format(dist)
+            else
+                return false, ("far %.1fm"):format(dist)
+            end
+        end
+    end
+    return false, "not-mine"
+end
+
+local function onEggChanged(obj, newParent, how)
     if not obj then return end
-    if eggWatches[obj] == nil then return end  -- уже обработан
-    local name = obj.Name or "?"
-    eggWatches[obj] = nil
-    local conn = eggConns[obj]
-    if conn then pcall(function() conn:Disconnect() end) end
-    eggConns[obj] = nil
+    if not eggWatches[obj] then return end
 
-    if tick() - S._lastTPAt < 0.3 then
-        log(("⚡ (skip anti-spam) %s"):format(tostring(name)), C.dim)
+    local name = obj.Name or "?"
+
+    -- проверка "это моё?"
+    local mine, reason = isMine(obj, newParent)
+
+    if not mine then
+        eggWatches[obj] = nil
+        local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
+        eggConns[obj] = nil
+        eggLastPos[obj] = nil
+        S.ScanStats.ignoredCount = S.ScanStats.ignoredCount + 1
+        log(("⏭ %s [%s] не моё (%s)"):format(tostring(name), tostring(how), tostring(reason)), C.dim)
         return
     end
+
+    -- МОЁ. Очистка watch
+    eggWatches[obj] = nil
+    local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
+    eggConns[obj] = nil
+    eggLastPos[obj] = nil
+
     if not S.GlobalWatch then return end
+
+    if tick() - S._lastTPAt < 0.3 then
+        log(("⚡ %s (skip anti-spam)"):format(tostring(name)), C.dim)
+        return
+    end
+
     if not S.SpawnPos then autoSpawn(true) end
-    if not S.SpawnPos then log("⚠ SpawnPos = nil", C.red); return end
+    if not S.SpawnPos then log("⚠ SpawnPos = nil — жми 📍", C.red); return end
 
     S._lastTPAt = tick()
     S._lastTPName = name
     S.ScanStats.globalTPCount = S.ScanStats.globalTPCount + 1
     S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
-    log(("⚡ %s [%s] → TP"):format(tostring(name), tostring(how or "?")), C.green)
+    log(("⚡ %s [%s] → TP"):format(tostring(name), tostring(reason)), C.green)
     task.spawn(function() forceTPSpawn(false, true) end)
 end
 
 local function watchEgg(obj)
     if not obj or not obj.Parent then return end
     if eggWatches[obj] then return end
-    eggWatches[obj] = obj.Parent
+    eggWatches[obj] = true
     S.ScanStats.eggsWatched = S.ScanStats.eggsWatched + 1
+    local p = objPos(obj)
+    if p then eggLastPos[obj] = p end
     local conn = obj.AncestryChanged:Connect(function(_, newParent)
-        if eggWatches[obj] == nil then return end
-        if newParent ~= eggWatches[obj] then
-            onEggTaken(obj, newParent == nil and "destroyed" or "moved")
-        end
+        if not eggWatches[obj] then return end
+        onEggChanged(obj, newParent, newParent == nil and "destroyed" or "moved")
     end)
     eggConns[obj] = conn
 end
@@ -482,41 +536,40 @@ local function watchAllItems()
     log(("🎯 watch %d объектов"):format(n), C.cyan)
 end
 
--- polling: ловит destroy быстрее чем AncestryChanged иногда
+-- polling: обновляет lastPos, ловит destroy (быстрее чем AncestryChanged иногда)
 local function startEggPolling()
     task.spawn(function()
         while true do
-            task.wait(0.016)
+            task.wait(0.04)
             if not S.GlobalWatch then continue end
             for obj in pairs(eggWatches) do
                 if not obj.Parent then
-                    onEggTaken(obj, "poll-destroyed")
-                    break
+                    onEggChanged(obj, nil, "poll-destroyed")
+                else
+                    local p = objPos(obj)
+                    if p then eggLastPos[obj] = p end
                 end
             end
         end
     end)
 end
 
--- бэкап: любой Tool/Model в Character — если есть такой яйца то TP
--- (для случая если яйцо двигается в Character, а AncestryChanged не сработал)
-local function startCharBackupWatcher()
+-- бэкап: Character.ChildAdded на Tool/Model — сразу TP (точно моё, раз в Character)
+local function startCharWatcher()
     local function attach(ch)
         if not ch then return end
-        local knownChildren = {}
-        for _, c in ipairs(ch:GetChildren()) do knownChildren[c] = true end
+        local known = {}
+        for _, c in ipairs(ch:GetChildren()) do known[c] = true end
         ch.ChildAdded:Connect(function(c)
             if not S.GlobalWatch then return end
-            if knownChildren[c] then return end
-            knownChildren[c] = true
-            -- если это Tool или Model или BasePart
+            if known[c] then return end
+            known[c] = true
+            -- Character.ChildAdded = В РУКЕ. Точно моё.
             if not (c:IsA("Tool") or c:IsA("Model") or c:IsA("BasePart")) then return end
-            -- если объект совпадает с известным яйцом — AncestryChanged уже сработает
             if eggWatches[c] then
-                onEggTaken(c, "char-added")
+                onEggChanged(c, ch, "char-added")
                 return
             end
-            -- эвристика: если имя содержит "egg" или "tool"
             local nm = string.lower(c.Name or "")
             if string.find(nm, "egg", 1, true) or c:IsA("Tool") then
                 if tick() - S._lastTPAt < 0.3 then return end
@@ -528,6 +581,36 @@ local function startCharBackupWatcher()
                 log(("⚡ %s [char-added] → TP"):format(tostring(c.Name)), C.green)
                 task.spawn(function() forceTPSpawn(false, true) end)
             end
+        end)
+    end
+
+    if LP.Character then attach(LP.Character) end
+    LP.CharacterAdded:Connect(function(ch)
+        task.wait(0.3)
+        attach(ch)
+    end)
+end
+
+-- EquippedTool
+local function startEquipWatcher()
+    local function attach(ch)
+        if not ch then return end
+        local h = ch:FindFirstChildOfClass("Humanoid")
+        if not h then
+            ch.ChildAdded:Connect(function(c) if c:IsA("Humanoid") then startEquipWatcher() end end)
+            return
+        end
+        h.EquippedTool:Connect(function(tool)
+            if not S.GlobalWatch then return end
+            if not tool or not tool:IsA("Tool") then return end
+            if tick() - S._lastTPAt < 0.3 then return end
+            if not S.SpawnPos then autoSpawn(true) end
+            if not S.SpawnPos then return end
+            S._lastTPAt = tick()
+            S._lastTPName = tool.Name
+            S.ScanStats.globalTPCount = S.ScanStats.globalTPCount + 1
+            log(("⚡ EQUIPPED %s → TP"):format(tostring(tool.Name)), C.green)
+            task.spawn(function() forceTPSpawn(false, true) end)
         end)
     end
 
@@ -612,12 +695,6 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
         log(("held E %.2fs"):format(tick() - startT), C.dim)
         task.wait(0.2)
     end
-
-    local r = getRoot()
-    if r and API.firetouchinterest then
-        local part = o:IsA("BasePart") and o or (o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart"))
-        if part then pcall(function() firetouchinterest(r, part, 0); task.wait(0.05); firetouchinterest(r, part, 1) end) end
-    end
     return true, "done"
 end
 
@@ -635,9 +712,6 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     task.wait(0.05)
 
     local okG, why = grabAndVerify(item.obj, holdBarFrame, holdBarFill)
-
-    -- если объект ещё в мире — не TP (глобальный watcher сделает если исчезнет)
-    -- если объекта нет — onEggTaken уже сработал через AncestryChanged
     task.wait(0.15)
 
     local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
@@ -751,7 +825,7 @@ local titleL = mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDi
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v47", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v48", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -1026,16 +1100,16 @@ mkSpawnBtn("📍 Запомнить", C.accent2, function() if rememberSpawn() t
 mkSpawnBtn("🎯 Найти", C.accent, function() if autoSpawn() then updSpawnBadge(); notify("SpawnLocation найден", C.green) else notify("SpawnLocation нет", C.gold) end end)
 mkSpawnBtn("↩ На спавн [L]", C.cyan, function() if forceTPSpawn(false, false) then notify("На спавне", C.cyan) else notify("Спавн не задан", C.gold) end end)
 
-section(tabFarm, "TP когда яйцо исчезает", "⚡", ord, C.green); ord = ord + 1
-local gwBadge = badge(tabFarm, "⚡ TP ON — подберёшь = TP", C.green, ord); ord = ord + 1
-toggle(tabFarm, "TP при исчезновении яйца", S.GlobalWatch, function(on)
+section(tabFarm, "TP когда Я взял", "⚡", ord, C.green); ord = ord + 1
+local gwBadge = badge(tabFarm, "⚡ TP ON — возьми сам = TP", C.green, ord); ord = ord + 1
+toggle(tabFarm, "TP когда Я взял (не чужое)", S.GlobalWatch, function(on)
     S.GlobalWatch = on
     saveCfg()
     if on then
-        gwBadge.Text = "⚡ TP ON — подберёшь = TP"
+        gwBadge.Text = "⚡ TP ON — возьми сам = TP"
         gwBadge.TextColor3 = C.green
         local s = gwBadge:FindFirstChildOfClass("UIStroke"); if s then pcall(function() s.Color = C.green end) end
-        log("⚡ TP watcher ВКЛ", C.green)
+        log("⚡ TP watcher ВКЛ (только моё)", C.green)
     else
         gwBadge.Text = "⏸ TP OFF"
         gwBadge.TextColor3 = C.dim
@@ -1043,6 +1117,7 @@ toggle(tabFarm, "TP при исчезновении яйца", S.GlobalWatch, fu
         log("⏸ TP watcher ВЫКЛ", C.gold)
     end
 end, ord); ord = ord + 1
+slider(tabFarm, "Радиус подбора (студ)", 5, 60, S.PickupRadius, function(v) S.PickupRadius = math.floor(v); saveCfg() end, ord); ord = ord + 1
 
 section(tabFarm, "Сканер", "🔍", ord, C.neon); ord = ord + 1
 slider(tabFarm, "Радиус (м)", 1000, 500000, S.ScanRange, function(v) S.ScanRange = math.floor(v); saveCfg() end, ord); ord = ord + 1
@@ -1052,17 +1127,15 @@ doScan = function()
     if S.ScanStats.lastScanProgress > 0 and S.ScanStats.lastScanProgress < S.ScanStats.lastScanTotal then
         notify("Скан уже идёт", C.gold); return
     end
-    -- очистка старых watches
     for obj, conn in pairs(eggConns) do pcall(function() conn:Disconnect() end) end
-    eggConns = {}
-    eggWatches = {}
+    eggConns = {}; eggWatches = {}; eggLastPos = {}
     S.ScanStats.eggsWatched = 0
 
     showLoadOverlay(); S.ScanStats._scanStart = tick()
     task.spawn(function()
         local n = scanAllProgressive(function(i, total, found) updateLoadProgress(i, total, found) end)
         hideLoadOverlay(); updItemList(); updateStatusBadge()
-        watchAllItems()  -- подписаться на все найденные яйца
+        watchAllItems()
         local bk = S.ScanStats.byKind
         notify(("Найдено %d: 🥚%d 🔘%d 👆%d 🛠%d"):format(n, bk.egg, bk.prompt, bk.click, bk.tool), n > 0 and C.green or C.gold)
     end)
@@ -1209,8 +1282,8 @@ tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
 
 switchTab("farm"); updItemList(); updateStatusBadge()
-notify("Kaisar v47 · TP когда яйцо исчезает", C.green)
-log("⚡ Подберёшь яйцо → TP (AncestryChanged + polling)", C.green)
+notify("Kaisar v48 · TP только когда Я взял", C.green)
+log("⚡ Возьми сам → TP. Чужие подборы игнор.", C.green)
 
 task.spawn(function()
     task.wait(0.5)
@@ -1235,11 +1308,12 @@ task.spawn(function()
     end)
 
     startEggPolling()
-    startCharBackupWatcher()
-    log("⚡ Активно: жди исчезновения яйца из мира", C.green)
+    startCharWatcher()
+    startEquipWatcher()
+    log("⚡ Готов. Возьми сам → TP. Радиус проверки: "..S.PickupRadius.." студ.", C.green)
 end)
 
 end)
 
-if ok then print("[Kaisar Lite v47] ✓ OK")
-else warn("[Kaisar Lite v47] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then print("[Kaisar Lite v48] ✓ OK")
+else warn("[Kaisar Lite v48] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
