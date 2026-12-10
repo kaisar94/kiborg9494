@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side
--- Kaisar AutoBuy v5 — открытие магазинов, скан UI, мгновенная покупка через кнопки
+-- Kaisar AutoBuy v6 — открытие через диалог (клик первой кнопки)
 
-print("[Kaisar AutoBuy v5] BOOT")
+print("[Kaisar AutoBuy v6] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -21,7 +21,6 @@ if VU then vu_ok = pcall(function() VU:CaptureController() end) end
 
 local API = {
     fireclickdetector = type(fireclickdetector) == "function",
-    firetouchinterest = type(firetouchinterest) == "function",
     fireproximityprompt = type(fireproximityprompt) == "function",
     writefile = type(writefile) == "function",
     readfile = type(readfile) == "function",
@@ -62,6 +61,7 @@ local function detectShopCategory(name)
     return nil
 end
 
+-- Цвета
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
     card2=Color3.fromRGB(28,28,40),
@@ -72,6 +72,7 @@ local C = {
     dim=Color3.fromRGB(120,120,140), border=Color3.fromRGB(48,48,68), border2=Color3.fromRGB(64,64,92),
 }
 
+-- UI helpers
 local function mk(cls, props, parent)
     local o = Instance.new(cls)
     for k,v in pairs(props) do pcall(function() o[k]=v end) end
@@ -149,8 +150,8 @@ end
 
 -- State
 local S = {
-    Shops = {},        -- [category] = {npc=, prompt=, click=, def=, items={}}
-    Items = {},        -- [itemId] = item
+    Shops = {},
+    Items = {},
     Selected = {},
     Expanded = {},
     AutoBuyInterval = 0.3,
@@ -168,7 +169,7 @@ local S = {
     ScanStats = {shops=0, items=0, time=0},
 }
 
-local CFG = "kaisar_autobuy_v5.json"
+local CFG = "kaisar_autobuy_v6.json"
 local function loadCfg()
     if not API.readfile then return end
     local ok2,d = pcall(function() return readfile(CFG) end)
@@ -196,6 +197,7 @@ local function saveCfg()
 end
 loadCfg()
 
+-- PlayerGui
 local PG = nil
 do
     local t0 = tick()
@@ -213,6 +215,7 @@ for _,o in ipairs(PG:GetChildren()) do
     end
 end
 
+-- Log
 local logLines, logLbl = {}, nil
 local function log(msg, color)
     table.insert(logLines, 1, {text=tostring(msg), color=color or C.text2})
@@ -230,7 +233,7 @@ local function log(msg, color)
     print("[AutoBuy] "..tostring(msg))
 end
 
--- ═════════ Поиск NPC магазинов ═════════
+-- Поиск NPC
 local function findShopNPCs()
     local found = {}
     local ok2, desc = pcall(function() return WS:GetDescendants() end)
@@ -242,7 +245,6 @@ local function findShopNPCs()
                 if not found[cat] then
                     found[cat] = {objs = {}, def = SHOP_DEFS[cat]}
                 end
-                -- Не добавлять дубликаты если это потомок уже добавленного
                 local isDesc = false
                 for _,existing in ipairs(found[cat].objs) do
                     if o:IsDescendantOf(existing) then isDesc = true; break end
@@ -256,16 +258,13 @@ local function findShopNPCs()
     return found
 end
 
--- Найти prompt/click в NPC или его потомках
 local function findInteract(npc)
     local prompt, click = nil, nil
     if not npc then return nil, nil end
-    -- Прямой
     local p = npc:FindFirstChildWhichIsA("ProximityPrompt", true)
     if p and p.Enabled then prompt = p end
     local c = npc:FindFirstChildWhichIsA("ClickDetector", true)
     if c and c.Enabled ~= false then click = c end
-    -- Или сам NPC это BasePart с prompt
     if npc:IsA("BasePart") then
         local pp = npc:FindFirstChildOfClass("ProximityPrompt")
         if pp and pp.Enabled then prompt = pp end
@@ -275,22 +274,141 @@ local function findInteract(npc)
     return prompt, click
 end
 
--- Открыть магазин: TP → fire prompt/click → wait
-local function openShop(shop)
-    if not shop or not shop.npc or not shop.npc.Parent then return false end
+-- ══════════════ РАБОТА С UI / ДИАЛОГАМИ ══════════════
+local function getVisibleGuis()
+    local list = {}
+    for _,o in ipairs(PG:GetChildren()) do
+        if o:IsA("ScreenGui") and o.Enabled and not string.find(o.Name, "KaisarAutoBuy", 1, true) then
+            table.insert(list, o)
+        end
+    end
+    return list
+end
+
+-- Все кликабельные кнопки (TextButton / ImageButton) в Guis
+local function collectButtons(guis)
+    local list = {}
+    for _,gui in ipairs(guis) do
+        local ok2, desc = pcall(function() return gui:GetDescendants() end)
+        if ok2 and desc then
+            for _,o in ipairs(desc) do
+                if o:IsA("TextButton") or o:IsA("ImageButton") then
+                    if o.Visible and o.AbsoluteSize.X > 20 and o.AbsoluteSize.Y > 20 then
+                        table.insert(list, {btn = o, gui = gui})
+                    end
+                end
+            end
+        end
+    end
+    return list
+end
+
+-- Есть ли рядом с кнопкой цена/стоимость
+local function findPriceNearButton(btn)
+    local parent = btn.Parent
+    if not parent then return nil end
+    local ok2, desc = pcall(function() return parent:GetDescendants() end)
+    if not ok2 or not desc then return nil end
+    for _,s in ipairs(desc) do
+        if s ~= btn and (s:IsA("TextLabel") or s:IsA("TextButton")) then
+            local t = s.Text or ""
+            if #t > 0 and #t < 40 then
+                local low = string.lower(t)
+                if string.find(low, "$", 1, true) or string.find(low, "цена", 1, true)
+                    or string.find(low, "cost", 1, true) or string.find(low, "price", 1, true)
+                    or string.match(t, "^%d+$") or string.match(t, "^%d+%s*$")
+                    or string.find(low, "free", 1, true) then
+                    return t
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- Похоже ли это на магазин (много кнопок ИЛИ есть цены)
+local function looksLikeShop(guis)
+    local buttons = collectButtons(guis)
+    if #buttons == 0 then return false end
+    if #buttons >= 4 then return true end
+    for _,b in ipairs(buttons) do
+        if findPriceNearButton(b.btn) then return true end
+    end
+    return false
+end
+
+-- Первая кнопка диалога: самая верхняя, потом самая левая
+local function findDialogFirstButton(guis)
+    local buttons = collectButtons(guis)
+    if #buttons == 0 then return nil end
+    table.sort(buttons, function(a, b)
+        local ay = a.btn.AbsolutePosition.Y
+        local by = b.btn.AbsolutePosition.Y
+        if math.abs(ay - by) > 20 then return ay < by end
+        return a.btn.AbsolutePosition.X < b.btn.AbsolutePosition.X
+    end)
+    return buttons[1]
+end
+
+-- Клик по кнопке через VU/VIM
+local function clickButton(btn)
+    if not btn or not btn.Parent then return false end
+    local pos = btn.AbsolutePosition
+    local size = btn.AbsoluteSize
+    local cx = pos.X + size.X / 2
+    local cy = pos.Y + size.Y / 2
+
+    if VU and vu_ok then
+        local ok2 = pcall(function()
+            VU:CaptureController()
+            VU:Button1Down(Vector2.new(cx, cy))
+            task.wait(0.04)
+            VU:Button1Up(Vector2.new(cx, cy))
+        end)
+        if ok2 then return true end
+    end
+    if VIM and vim_ok then
+        local ok3 = pcall(function()
+            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.wait(0.04)
+            VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+        end)
+        return ok3
+    end
+    return false
+end
+
+-- Закрыть магазин: скрыть все Gui + Escape
+local function closeAllGuis()
+    for _,gui in ipairs(getVisibleGuis()) do
+        pcall(function() gui.Enabled = false end)
+    end
+    pcall(function()
+        if VIM and vim_ok then
+            VIM:SendKeyEvent(true, Enum.KeyCode.Escape, false, game)
+            task.wait(0.03)
+            VIM:SendKeyEvent(false, Enum.KeyCode.Escape, false, game)
+        end
+    end)
+    task.wait(0.15)
+end
+
+-- ═════════ ОТКРЫТИЕ МАГАЗИНА ЧЕРЕЗ ДИАЛОГ ═════════
+-- TP → fireprompt → диалог → клик первой кнопки → до 3 итераций
+local function openShopAndDialog(shop)
+    if not shop or not shop.npc or not shop.npc.Parent then return nil end
     local pos = objPos(shop.npc)
-    if not pos then return false end
+    if not pos then return nil end
 
     -- TP к NPC
     tpTo(pos)
-    task.wait(0.1)
+    task.wait(0.12)
 
-    -- Активировать prompt
+    -- fire prompt
     if shop.prompt and shop.prompt.Parent and shop.prompt.Enabled then
         if API.fireproximityprompt then
             pcall(function() fireproximityprompt(shop.prompt) end)
         end
-        -- Если есть HoldDuration — тоже
         local hd = shop.prompt.HoldDuration or 0
         if hd > 0.1 then
             pcall(function() shop.prompt:InputHoldBegin() end)
@@ -298,11 +416,11 @@ local function openShop(shop)
             pcall(function() shop.prompt:InputHoldEnd() end)
         end
     end
-    -- Активировать click
+    -- fire click
     if shop.click and shop.click.Parent and API.fireclickdetector then
         pcall(function() fireclickdetector(shop.click, 10) end)
     end
-    -- Fallback: VIM E
+    -- VIM E fallback
     if VIM and vim_ok and (shop.prompt or shop.click) then
         task.wait(0.05)
         pcall(function()
@@ -312,120 +430,108 @@ local function openShop(shop)
         end)
     end
 
-    task.wait(0.8)
-    return true
-end
+    task.wait(0.75)  -- ждём диалог
 
--- Найти новые ScreenGui в PlayerGui (открывшиеся после openShop)
-local function snapshotGuis()
-    local set = {}
-    for _,o in ipairs(PG:GetChildren()) do
-        if o:IsA("ScreenGui") and not string.find(o.Name, "KaisarAutoBuy", 1, true) then
-            set[o] = true
+    -- Итерации: кликаем первую кнопку пока не найдём магазин
+    local iterations = 0
+    local lastButtonCount = 0
+    while iterations < 3 do
+        iterations = iterations + 1
+        local guis = getVisibleGuis()
+        if #guis == 0 then
+            log("    нет открытых Gui", C.red)
+            return nil
         end
-    end
-    return set
-end
 
-local function getNewGuis(beforeSet)
-    local new = {}
-    for _,o in ipairs(PG:GetChildren()) do
-        if o:IsA("ScreenGui") and not string.find(o.Name, "KaisarAutoBuy", 1, true) then
-            if not beforeSet[o] and o.Enabled then
-                table.insert(new, o)
-            end
+        -- Это магазин? (много кнопок или цены)
+        if looksLikeShop(guis) then
+            log(("    → магазин открыт (итерация %d)"):format(iterations), C.green)
+            return guis
         end
-    end
-    return new
-end
 
--- Закрыть магазин: удалить/скрыть новые ScreenGui
-local function closeGuis(newGuis)
-    for _,gui in ipairs(newGuis) do
-        pcall(function()
-            gui.Enabled = false
-            -- Не уничтожаем — вернёт игру при след. клике
-        end)
-    end
-    -- Fallback: Escape
-    pcall(function()
-        if VIM and vim_ok then
-            VIM:SendKeyEvent(true, Enum.KeyCode.Escape, false, game)
-            task.wait(0.05)
-            VIM:SendKeyEvent(false, Enum.KeyCode.Escape, false, game)
+        -- Это диалог — кликаем первую кнопку
+        local firstBtn = findDialogFirstButton(guis)
+        if not firstBtn then
+            log("    диалог без кнопок — не могу кликнуть", C.orange)
+            return guis
         end
-    end)
-    task.wait(0.2)
+
+        local btnText = (firstBtn.btn.Text and #firstBtn.btn.Text > 0 and #firstBtn.btn.Text < 40) and firstBtn.btn.Text or firstBtn.btn.Name
+        log(("    → диалог: кликаю первую кнопку [%s]"):format(btnText), C.cyan)
+        clickButton(firstBtn.btn)
+        task.wait(0.7)
+    end
+
+    -- Финальная проверка
+    local guis = getVisibleGuis()
+    if #guis > 0 then
+        return guis
+    end
+    return nil
 end
 
--- Поиск кнопок-товаров в UI
+-- Парсинг кнопок-товаров
 local function findProductButtons(guis)
     local results = {}
     for _,gui in ipairs(guis) do
         local ok2, desc = pcall(function() return gui:GetDescendants() end)
         if ok2 and desc then
             for _,o in ipairs(desc) do
-                if o:IsA("TextButton") or o:IsA("ImageButton") then
-                    if o.Visible and o.AbsoluteSize.Magnitude > 0 then
-                        -- Собираем инфу о кнопке
-                        local txt = ""
-                        if o:IsA("TextButton") then txt = o.Text or "" end
-                        local lowTxt = string.lower(txt)
+                if (o:IsA("TextButton") or o:IsA("ImageButton")) and o.Visible and o.AbsoluteSize.Magnitude > 0 then
+                    local txt = ""
+                    if o:IsA("TextButton") then txt = o.Text or "" end
+                    local lowTxt = string.lower(txt)
 
-                        -- Исключаем типичные кнопки управления
-                        local isControl = false
-                        for _,bad in ipairs({"close","cancel","back","exit","x","×","esc","назад","закрыть"}) do
-                            if lowTxt == bad or lowTxt == bad.." " then isControl = true; break end
-                        end
+                    -- Исключаем навигацию
+                    local isControl = false
+                    for _,bad in ipairs({"close","cancel","back","exit","x","×","esc","назад","закрыть","next","далее"}) do
+                        if lowTxt == bad then isControl = true; break end
+                    end
 
-                        if not isControl then
-                            -- Ищем цену и имя в кнопке и её окружении
-                            local price = nil
-                            local name = nil
+                    if not isControl then
+                        local price = findPriceNearButton(o)
+                        local name = nil
 
-                            -- 1. Текст самой кнопки может быть ценой
+                        -- Текст самой кнопки
+                        if txt ~= "" and #txt < 40 then
                             if string.find(lowTxt, "$", 1, true) or string.find(lowTxt, "цена", 1, true)
-                                or string.find(lowTxt, "cost", 1, true) or string.find(lowTxt, "price", 1, true)
-                                or string.match(txt, "^%d+$") or string.match(txt, "^%d+,%d+$") then
-                                price = txt
-                            elseif txt ~= "" and #txt < 40 then
-                                -- Текст = имя товара
+                                or string.match(txt, "^%d+$") then
+                                price = price or txt
+                            else
                                 name = txt
                             end
+                        end
 
-                            -- 2. Смотрим siblings/parent на предмет цены и имени
-                            local parent = o.Parent
-                            if parent then
-                                local foundLabels = {}
-                                for _,s in ipairs(parent:GetChildren()) do
+                        -- Siblings
+                        local parent = o.Parent
+                        if parent and (not name or not price) then
+                            local ok3, kids = pcall(function() return parent:GetChildren() end)
+                            if ok3 and kids then
+                                for _,s in ipairs(kids) do
                                     if s:IsA("TextLabel") and s.Visible and s.Text and #s.Text > 0 and #s.Text < 60 then
-                                        table.insert(foundLabels, s.Text)
-                                    end
-                                end
-                                for _,t in ipairs(foundLabels) do
-                                    local lowT = string.lower(t)
-                                    if not price and (string.find(lowT, "$", 1, true) or string.match(t, "^%d+$") or string.find(lowT, "cost", 1, true)) then
-                                        price = t
-                                    elseif not name then
-                                        name = t
+                                        local lowS = string.lower(s.Text)
+                                        if not price and (string.find(lowS, "$", 1, true) or string.match(s.Text, "^%d+$") or string.find(lowS, "cost", 1, true)) then
+                                            price = s.Text
+                                        elseif not name and s.Text ~= txt then
+                                            name = s.Text
+                                        end
                                     end
                                 end
                             end
+                        end
 
-                            -- 3. Fallback: имя = имя parent ImageLabel или Frame
-                            if not name and parent then
-                                name = parent.Name
-                            end
+                        if not name and parent then
+                            name = parent.Name
+                        end
 
-                            if name and name ~= "" then
-                                table.insert(results, {
-                                    btn = o,
-                                    name = name,
-                                    price = price,
-                                    gui = gui,
-                                    parentName = parent and parent.Name or "?",
-                                })
-                            end
+                        if name and name ~= "" then
+                            table.insert(results, {
+                                btn = o,
+                                name = name,
+                                price = price,
+                                gui = gui,
+                                parentName = parent and parent.Name or "?",
+                            })
                         end
                     end
                 end
@@ -435,42 +541,24 @@ local function findProductButtons(guis)
     return results
 end
 
--- Скан магазина: открыть → сканировать → закрыть
+-- Скан одного магазина
 local function scanShopUI(shop, cat, def)
     local items = {}
     if not shop.npc then return items end
     log(("  прощупываю %s..."):format(def.name), C.cyan)
 
-    local beforeGuis = snapshotGuis()
-    local opened = openShop(shop)
-    if not opened then
-        log("    ⚠ не открылось", C.red)
+    local guis = openShopAndDialog(shop)
+    if not guis or #guis == 0 then
+        log("    ⚠ магазин не открылся", C.red)
+        closeAllGuis()
         return items
     end
 
-    local newGuis = getNewGuis(beforeGuis)
-    if #newGuis == 0 then
-        -- Может, UI уже был открыт раньше — используем все видимые Guis
-        log("    нет новых Gui, пробую все видимые", C.dim)
-        for _,o in ipairs(PG:GetChildren()) do
-            if o:IsA("ScreenGui") and o.Enabled and not string.find(o.Name, "KaisarAutoBuy", 1, true) then
-                table.insert(newGuis, o)
-            end
-        end
-    end
-
-    if #newGuis == 0 then
-        log("    ⚠ ни одного ScreenGui не открылось", C.red)
-        return items
-    end
-
-    log(("    открылось %d Gui"):format(#newGuis), C.text2)
-    local buttons = findProductButtons(newGuis)
-    log(("    кнопок найдено: %d"):format(#buttons), C.text2)
+    local buttons = findProductButtons(guis)
+    log(("    кнопок-товаров: %d"):format(#buttons), C.text2)
 
     for _,b in ipairs(buttons) do
         local itemName = b.name
-        -- Уникальный ID — имя + цена + магазин
         local idKey = "btn|"..cat.."|"..itemName.."|"..tostring(b.price or "0")
         if not S.Items[idKey] then
             local item = {
@@ -490,8 +578,7 @@ local function scanShopUI(shop, cat, def)
         end
     end
 
-    -- Закрыть
-    closeGuis(newGuis)
+    closeAllGuis()
     return items
 end
 
@@ -525,13 +612,8 @@ local function scanAllShops(onProgress)
                 table.insert(S.Shops[cat].list, shop)
                 shopCount = shopCount + 1
 
-                log(("найден %s: %s (prompt=%s click=%s)"):format(
-                    info.def.name, npc.Name,
-                    prompt and "Y" or "N",
-                    click and "Y" or "N"
-                ), info.def.color)
+                log(("найден %s: %s"):format(info.def.name, npc.Name), info.def.color)
 
-                -- Прощупать UI
                 local items = scanShopUI(shop, cat, info.def)
                 local count = 0
                 for id,item in pairs(items) do
@@ -542,7 +624,7 @@ local function scanAllShops(onProgress)
                         totalItems = totalItems + 1
                     end
                 end
-                log(("    добавлено %d товаров"):format(count), count > 0 and C.green or C.red)
+                log(("    добавлено %d"):format(count), count > 0 and C.green or C.red)
                 task.wait(0.2)
             end
         end
@@ -555,39 +637,7 @@ local function scanAllShops(onProgress)
     return totalItems
 end
 
--- ═════════ ПОКУПКА ═════════
-local function clickButton(btn)
-    if not btn or not btn.Parent then return false end
-    local pos = btn.AbsolutePosition
-    local size = btn.AbsoluteSize
-    local cx = pos.X + size.X / 2
-    local cy = pos.Y + size.Y / 2
-
-    -- VU клик
-    if VU and vu_ok then
-        local ok2 = pcall(function()
-            VU:CaptureController()
-            VU:Button1Down(Vector2.new(cx, cy))
-            task.wait(0.05)
-            VU:Button1Up(Vector2.new(cx, cy))
-        end)
-        if ok2 then return true end
-    end
-
-    -- VIM fallback
-    if VIM and vim_ok then
-        local ok3 = pcall(function()
-            VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-            task.wait(0.05)
-            VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-        end)
-        return ok3
-    end
-
-    return false
-end
-
--- Купить товар: открыть магазин → найти кнопку по имени → клик
+-- Покупка
 local function buyOne(item)
     if not item or not item.shop or not item.shop.npc then return false, "no-shop" end
     local shop = item.shop
@@ -596,64 +646,38 @@ local function buyOne(item)
     local beforeBP = countBP()
     local beforeHand = countHand()
 
-    -- Открыть магазин
-    local beforeGuis = snapshotGuis()
-    local opened = openShop(shop)
-    if not opened then return false, "shop-not-open" end
+    local guis = openShopAndDialog(shop)
+    if not guis or #guis == 0 then return false, "shop-not-open" end
 
-    local newGuis = getNewGuis(beforeGuis)
-    if #newGuis == 0 then
-        -- возможно уже открыт
-        for _,o in ipairs(PG:GetChildren()) do
-            if o:IsA("ScreenGui") and o.Enabled and not string.find(o.Name, "KaisarAutoBuy", 1, true) then
-                table.insert(newGuis, o)
-            end
-        end
-    end
-
-    if #newGuis == 0 then return false, "no-ui" end
-
-    local buttons = findProductButtons(newGuis)
+    local buttons = findProductButtons(guis)
     if #buttons == 0 then
-        closeGuis(newGuis)
+        closeAllGuis()
         return false, "no-buttons"
     end
 
-    -- Найти нужную кнопку по имени и цене
     local matched = nil
     for _,b in ipairs(buttons) do
-        local nameMatch = (string.lower(b.name) == string.lower(item.name))
-        local priceMatch = (not item.price) or (b.price and string.lower(tostring(b.price)) == string.lower(tostring(item.price)))
-        if nameMatch and priceMatch then
-            matched = b
-            break
-        end
-    end
-    -- Если точного нет — только по имени
-    if not matched then
-        for _,b in ipairs(buttons) do
-            if string.lower(b.name) == string.lower(item.name) then
-                matched = b
-                break
+        if string.lower(b.name) == string.lower(item.name) then
+            if not item.price or (b.price and string.lower(tostring(b.price)) == string.lower(tostring(item.price))) then
+                matched = b; break
             end
+            if not matched then matched = b end
         end
     end
 
     if not matched then
-        closeGuis(newGuis)
-        return false, "button-not-found"
+        closeAllGuis()
+        return false, "not-found"
     end
 
-    -- Клик
     clickButton(matched.btn)
     task.wait(0.4)
 
-    -- Проверка
     local afterBP = countBP()
     local afterHand = countHand()
 
-    closeGuis(newGuis)
-    task.wait(0.2)
+    closeAllGuis()
+    task.wait(0.15)
 
     if afterBP > beforeBP then return true, "backpack+"..(afterBP-beforeBP) end
     if afterHand > beforeHand then return true, "hand+"..(afterHand-beforeHand) end
@@ -671,7 +695,7 @@ local function startAutoBuy()
         log("нет выбранных товаров", C.gold)
         return false
     end
-    log(("=== АВТОБАЙ СТАРТ: %d товаров ==="):format(#queue), C.green)
+    log(("=== АВТОБАЙ: %d товаров ==="):format(#queue), C.green)
     S.AutoThread = task.spawn(function()
         local total = #queue
         for i,item in ipairs(queue) do
@@ -753,9 +777,9 @@ local function stopAFK()
     if S.AFKThread then pcall(task.cancel, S.AFKThread); S.AFKThread = nil end
 end
 
--- ═════════ UI ═════════
+-- ══════════════ UI ══════════════
 local gui = Instance.new("ScreenGui")
-gui.Name = "KaisarAutoBuyV5"; gui.ResetOnSpawn = false; gui.DisplayOrder = 100
+gui.Name = "KaisarAutoBuyV6"; gui.ResetOnSpawn = false; gui.DisplayOrder = 100
 pcall(function() gui.ZIndexBehavior = Enum.ZIndexBehavior.Global end)
 pcall(function() gui.IgnoreGuiInset = true end)
 gui.Parent = PG
@@ -780,8 +804,8 @@ round(miniAccent, 2)
 local miniDot = mk("Frame", { Size = UDim2.new(0,10,0,10), Position = UDim2.new(0,16,0,10),
     BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 52 }, miniPanel)
 round(miniDot, 5)
-local miniTitle = mk("TextLabel", { Size = UDim2.new(1,-70,0,14), Position = UDim2.new(0,32,0,8),
-    BackgroundTransparency = 1, Text = "Kaisar AutoBuy v5",
+mk("TextLabel", { Size = UDim2.new(1,-70,0,14), Position = UDim2.new(0,32,0,8),
+    BackgroundTransparency = 1, Text = "Kaisar AutoBuy v6",
     TextColor3 = C.text, Font = Enum.Font.GothamBold, TextSize = 11,
     TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52 }, miniPanel)
 local miniStatus = mk("TextLabel", { Size = UDim2.new(1,-20,0,12), Position = UDim2.new(0,12,0,26),
@@ -836,10 +860,10 @@ round(logoF, 10); gradTri(logoF, C.accent, C.neon, C.accent2, 135)
 mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "K",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 20, ZIndex = 4 }, logoF)
 mk("TextLabel", { Size = UDim2.new(0,340,0,20), Position = UDim2.new(0,58,0,8),
-    BackgroundTransparency = 1, Text = "AUTO BUY · SCAN UI", TextColor3 = C.text,
+    BackgroundTransparency = 1, Text = "AUTO BUY · DIALOG+SHOP", TextColor3 = C.text,
     Font = Enum.Font.GothamBlack, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
-local verBadge = mk("TextLabel", { Size = UDim2.new(0,40,0,14), Position = UDim2.new(0,178,0,12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v5",
+local verBadge = mk("TextLabel", { Size = UDim2.new(0,40,0,14), Position = UDim2.new(0,196,0,12),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v6",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
@@ -947,35 +971,6 @@ local function button(parent, label, color, cb, order, height)
     b.MouseButton1Click:Connect(function() pcall(cb) end); return b
 end
 
-local function toggle(parent, label, init, cb, order)
-    local card = mk("Frame", { Size = UDim2.new(1,0,0,38), BackgroundColor3 = C.card,
-        BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(card, 8); stroke(card, C.border, 1, 0.3)
-    mk("TextLabel", { Size = UDim2.new(1,-72,1,0), Position = UDim2.new(0,14,0,0),
-        BackgroundTransparency = 1, Text = label, TextColor3 = C.text,
-        Font = Enum.Font.GothamSemibold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, card)
-    local track = mk("Frame", { Size = UDim2.new(0,42,0,22), Position = UDim2.new(1,-52,0.5,-11),
-        BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 4 }, card)
-    round(track, 11); stroke(track, C.border2, 1, 0.4)
-    local knob = mk("Frame", { Size = UDim2.new(0,16,0,16), Position = UDim2.new(0,3,0.5,-8),
-        BackgroundColor3 = C.dim, BorderSizePixel = 0, ZIndex = 5 }, track)
-    round(knob, 8)
-    local click = mk("TextButton", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 6 }, card)
-    local st = {Value = init or false}
-    local function render()
-        if st.Value then
-            tween(track, TweenInfo.new(0.15), {BackgroundColor3 = C.green})
-            tween(knob, TweenInfo.new(0.15), {Position = UDim2.new(1,-19,0.5,-8), BackgroundColor3 = Color3.new(1,1,1)})
-        else
-            tween(track, TweenInfo.new(0.15), {BackgroundColor3 = C.bgDeep})
-            tween(knob, TweenInfo.new(0.15), {Position = UDim2.new(0,3,0.5,-8), BackgroundColor3 = C.dim})
-        end
-    end
-    st.Set = function(v, fire) st.Value = v and true or false; render(); if fire ~= false then pcall(cb, st.Value) end end
-    render(); click.MouseButton1Click:Connect(function() st.Set(not st.Value) end)
-    return st
-end
-
 local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     decimals = decimals or 0
     local card = mk("Frame", { Size = UDim2.new(1,0,0,46), BackgroundColor3 = C.card,
@@ -1031,7 +1026,7 @@ end
 
 -- TAB: МАГАЗИНЫ
 local shopsOrd = 1
-section(tabShops, "Сканер (откроет каждый магазин)", shopsOrd, C.neon); shopsOrd = shopsOrd + 1
+section(tabShops, "Сканер (открывает магазин через диалог)", shopsOrd, C.neon); shopsOrd = shopsOrd + 1
 local scanStatusBadge = infoBadge(tabShops, "Не сканировано", C.dim, shopsOrd); shopsOrd = shopsOrd + 1
 
 local btnRow = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundTransparency = 1, LayoutOrder = shopsOrd, ZIndex = 3 }, tabShops)
@@ -1042,7 +1037,7 @@ mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enu
 local rebuildList
 
 local function doScan()
-    scanStatusBadge.Text = "Сканирую..."
+    scanStatusBadge.Text = "Сканирую (открываю диалоги)..."
     scanStatusBadge.TextColor3 = C.cyan
     task.spawn(function()
         local n = scanAllShops()
@@ -1062,33 +1057,34 @@ end, 0.22)
 mkRowBtn(btnRow, "Снять", C.red, function()
     S.Selected = {}; saveCfg(); if rebuildList then rebuildList() end
 end, 0.22)
-mkRowBtn(btnRow, "Открыть UI", C.cyan, function()
-    -- скан уже открытых Gui (если игрок сам открыл магазин)
-    log("сканирую все открытые Gui...", C.cyan)
-    local guis = {}
-    for _,o in ipairs(PG:GetChildren()) do
-        if o:IsA("ScreenGui") and o.Enabled and not string.find(o.Name, "KaisarAutoBuy", 1, true) then
-            table.insert(guis, o)
+mkRowBtn(btnRow, "Текущий UI", C.cyan, function()
+    log("сканирую открытые Gui...", C.cyan)
+    local guis = getVisibleGuis()
+    if #guis == 0 then log("нет открытых Gui — открой магазин вручную", C.gold); return end
+    -- Если диалог — кликнем первую
+    if not looksLikeShop(guis) then
+        local fb = findDialogFirstButton(guis)
+        if fb then
+            log("→ это диалог, кликаю первую кнопку", C.cyan)
+            clickButton(fb.btn)
+            task.wait(0.7)
+            guis = getVisibleGuis()
         end
     end
-    if #guis == 0 then log("нет открытых Gui — открой магазин вручную", C.gold); return end
     local buttons = findProductButtons(guis)
     log(("кнопок: %d"):format(#buttons), C.cyan)
     if #buttons > 0 then
-        local shopKey = "ui.manual"
-        if not S.Shops[shopKey] then S.Shops[shopKey] = {def={name="UI", icon="M", color=C.cyan, category=shopKey}, list={}, items={}} end
+        local key = "ui.manual"
+        if not S.Shops[key] then S.Shops[key] = {def={name="UI вручную", icon="M", color=C.cyan, category=key}, list={}, items={}} end
         for _,b in ipairs(buttons) do
             local id = "ui|"..b.name.."|"..tostring(b.price or "0")
             if not S.Items[id] then
                 S.Items[id] = {
                     id = id, name = b.name, price = b.price,
-                    category = shopKey, shopName = "UI",
-                    shopIcon = "M", shopColor = C.cyan,
-                    kind = "ui",
-                    btnName = b.btn and b.btn.Name or "?",
-                    shop = nil,
+                    category = key, shopName = "UI", shopIcon = "M", shopColor = C.cyan,
+                    kind = "ui", shop = nil,
                 }
-                table.insert(S.Shops[shopKey].items, id)
+                table.insert(S.Shops[key].items, id)
             end
         end
         if rebuildList then rebuildList() end
@@ -1114,7 +1110,7 @@ rebuildList = function()
         local e = mk("Frame", { Size = UDim2.new(1,0,0,60), BackgroundColor3 = C.card2, BorderSizePixel = 0, ZIndex = 4 }, shopsScroll)
         round(e, 6)
         mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
-            BackgroundTransparency = 1, Text = "Нажми Сканировать\nСкрипт откроет каждый магазин и просканирует UI",
+            BackgroundTransparency = 1, Text = "Нажми Сканировать\nСкрипт откроет каждый магазин через диалог",
             TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
             TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
             TextWrapped = true, ZIndex = 5 }, e)
@@ -1190,7 +1186,7 @@ rebuildList = function()
                         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 5 }, card)
                     round(r, 5)
                     mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
-                        BackgroundTransparency = 1, Text = "пусто — проверь лог",
+                        BackgroundTransparency = 1, Text = "пусто — смотри лог",
                         TextColor3 = C.orange, Font = Enum.Font.GothamMedium, TextSize = 10,
                         TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 6 }, r)
                 else
@@ -1216,7 +1212,7 @@ rebuildList = function()
                                 BackgroundTransparency = 1, Text = it.name, TextColor3 = S.Selected[id] and C.green or C.text2,
                                 Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
                                 TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 6 }, row)
-                            local sub = it.price and ("цена: "..tostring(it.price)) or "кнопка UI"
+                            local sub = it.price and ("цена: "..tostring(it.price)) or "кнопка"
                             mk("TextLabel", { Size = UDim2.new(1,-150,0,10), Position = UDim2.new(0,30,0,14),
                                 BackgroundTransparency = 1, Text = sub, TextColor3 = def.color,
                                 Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
@@ -1229,7 +1225,7 @@ rebuildList = function()
                             round(buyBtn, 4); stroke(buyBtn, C.green, 1, 0.3)
                             buyBtn.MouseButton1Click:Connect(function()
                                 pcall(function()
-                                    if not it.shop then log("этот товар без магазина — открывай вручную", C.gold); return end
+                                    if not it.shop then log("товар из UI-вручную — открывай магазин сам", C.gold); return end
                                     local okB, why = buyOne(it)
                                     log(okB and ("✓ "..it.name.." — "..tostring(why)) or ("✗ "..it.name.." — "..tostring(why)), okB and C.green or C.red)
                                 end)
@@ -1278,9 +1274,7 @@ mkRowBtn(abBtnRow, "СТАРТ", C.green, function()
     local has = false
     for _ in pairs(S.Selected) do has = true; break end
     if not has then log("ничего не выбрано", C.gold); return end
-    if startAutoBuy() then
-        abStatus.Text = "ON"; abStatus.TextColor3 = C.green
-    end
+    if startAutoBuy() then abStatus.Text = "ON"; abStatus.TextColor3 = C.green end
 end, 0.5)
 mkRowBtn(abBtnRow, "СТОП", C.red, function()
     stopAutoBuy(); abStatus.Text = "OFF"; abStatus.TextColor3 = C.dim
@@ -1294,7 +1288,6 @@ end, abOrd, 2); abOrd = abOrd + 1
 button(tabAutoBuy, "Сброс статистики", C.red, function()
     S.TotalBuyAttempts = 0; S.TotalBuySuccess = 0; S.TotalBuyFail = 0
     S.LastBuyName = "-"; S.LastBuyStatus = ""
-    log("статистика сброшена", C.red)
 end, abOrd); abOrd = abOrd + 1
 
 section(tabAutoBuy, "Лог", abOrd, C.gold); abOrd = abOrd + 1
@@ -1315,12 +1308,8 @@ local afkBtn = mk("Frame", { Size = UDim2.new(1,0,0,50), BackgroundTransparency 
 afkOrd = afkOrd + 1
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
     Padding = UDim.new(0,5), VerticalAlignment = Enum.VerticalAlignment.Center }, afkBtn)
-mkRowBtn(afkBtn, "Старт", C.green, function()
-    startAFK(); afkStatus.Text = "ON"; afkStatus.TextColor3 = C.green
-end, 0.5)
-mkRowBtn(afkBtn, "Стоп", C.red, function()
-    stopAFK(); afkStatus.Text = "OFF"; afkStatus.TextColor3 = C.dim
-end, 0.5)
+mkRowBtn(afkBtn, "Старт", C.green, function() startAFK(); afkStatus.Text = "ON"; afkStatus.TextColor3 = C.green end, 0.5)
+mkRowBtn(afkBtn, "Стоп", C.red, function() stopAFK(); afkStatus.Text = "OFF"; afkStatus.TextColor3 = C.dim end, 0.5)
 
 slider(tabAFK, "Интервал (сек)", 3, 60, S.AntiAFKMicro, function(v)
     S.AntiAFKMicro = math.floor(v); saveCfg()
@@ -1340,12 +1329,10 @@ task.spawn(function()
             miniStatus.TextColor3 = (abOn or S.AntiAFK) and C.green or C.dim
             miniDot.BackgroundColor3 = (abOn or S.AntiAFK) and C.green or C.red
             miniInfo.Text = abOn and ("%d/%d · %s"):format(S.TotalBuySuccess, S.TotalBuyAttempts, S.LastBuyName) or "-"
-
             abStatus.Text = abOn and "ON" or "OFF"
             abStatus.TextColor3 = abOn and C.green or C.dim
             abStat.Text = ("OK: %d · FAIL: %d · Попыток: %d"):format(S.TotalBuySuccess, S.TotalBuyFail, S.TotalBuyAttempts)
             abLast.Text = S.LastBuyName ~= "-" and ("%s [%s]"):format(S.LastBuyName, S.LastBuyStatus) or "-"
-
             afkStatus.Text = S.AntiAFK and ("ON · "..S.AFKStats.lastAction) or "OFF"
             afkStats.Text = ("Действий: %d"):format(S.AFKStats.actions)
         end)
@@ -1353,17 +1340,17 @@ task.spawn(function()
 end)
 
 switchTab("shops")
-print("[AutoBuy v5] UI готов")
+print("[AutoBuy v6] UI готов")
 
 task.spawn(function()
     task.wait(0.5)
     if S.AntiAFK then startAFK() end
 end)
 
-log("Kaisar AutoBuy v5 готов", C.green)
-log("Нажми Сканировать — скрипт откроет каждый магазин и скан UI", C.cyan)
+log("Kaisar AutoBuy v6 готов", C.green)
+log("Скан открывает диалог → клик первой кнопки → магазин", C.cyan)
 
 end)
 
-if ok then print("[Kaisar AutoBuy v5] OK")
-else warn("[Kaisar AutoBuy v5] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then print("[Kaisar AutoBuy v6] OK")
+else warn("[Kaisar AutoBuy v6] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
