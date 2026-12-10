@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side
--- Kaisar AutoBuy v3 — точные имена магазинов, мгновенная покупка без TP
+-- Kaisar AutoBuy v4 — fuzzy shops, UI buttons, debug dump
 
-print("[Kaisar AutoBuy v3] BOOT")
+print("[Kaisar AutoBuy v4] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -27,15 +27,42 @@ local API = {
     readfile = type(readfile) == "function",
 }
 
--- ═════════ ТОЧНЫЕ ИМЕНА МАГАЗИНОВ ═════════
+local function _clamp(v, mn, mx) if v<mn then return mn end if v>mx then return mx end return v end
+
+-- ═════════ МАГАЗИНЫ ═════════
 local SHOP_DEFS = {
-    EggShopNpc   = {category="eggs",  name="Яйца",     icon="E",  color=Color3.fromRGB(250,204,21)},
-    GearShopNpc  = {category="gear",  name="Тулы",     icon="T",  color=Color3.fromRGB(99,102,241)},
-    SeedShopNpc  = {category="seeds", name="Семена",   icon="S",  color=Color3.fromRGB(34,197,94)},
-    ShopElfNpc   = {category="event", name="Ивент",    icon="G",  color=Color3.fromRGB(217,70,239)},
+    eggs  = {category="eggs",  name="Яйца",   icon="E", color=Color3.fromRGB(250,204,21), keywords={"eggshopnpc","eggshop"}},
+    gear  = {category="gear",  name="Тулы",   icon="T", color=Color3.fromRGB(99,102,241),  keywords={"gearshopnpc","gearshop"}},
+    seeds = {category="seeds", name="Семена", icon="S", color=Color3.fromRGB(34,197,94),   keywords={"seedshopnpc","seedshop"}},
+    event = {category="event", name="Ивент",  icon="G", color=Color3.fromRGB(217,70,239),  keywords={"shopelfnpc","shopelf"}},
 }
 
-local function _clamp(v, mn, mx) if v<mn then return mn end if v>mx then return mx end return v end
+local function compact(str)
+    if type(str) ~= "string" then return "" end
+    local s = string.lower(str)
+    s = string.gsub(s, "%s+", "")
+    s = string.gsub(s, "_", "")
+    s = string.gsub(s, "%-", "")
+    return s
+end
+
+local function detectShopCategory(name)
+    local c = compact(name)
+    if c == "" then return nil end
+    -- точное совпадение сначала
+    for cat, def in pairs(SHOP_DEFS) do
+        for _,kw in ipairs(def.keywords) do
+            if c == kw then return cat, "exact" end
+        end
+    end
+    -- потом вхождение
+    for cat, def in pairs(SHOP_DEFS) do
+        for _,kw in ipairs(def.keywords) do
+            if string.find(c, kw, 1, true) then return cat, "contains" end
+        end
+    end
+    return nil
+end
 
 -- Цвета
 local C = {
@@ -48,7 +75,6 @@ local C = {
     dim=Color3.fromRGB(120,120,140), border=Color3.fromRGB(48,48,68), border2=Color3.fromRGB(64,64,92),
 }
 
--- UI helpers
 local function mk(cls, props, parent)
     local o = Instance.new(cls)
     for k,v in pairs(props) do pcall(function() o[k]=v end) end
@@ -92,8 +118,11 @@ end
 local function objPos(o)
     local ok2,p = pcall(function()
         if o:IsA("BasePart") then return o.Position end
-        local pp = o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart")
-        return pp and pp.Position
+        if o:IsA("Model") then
+            local pp = o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart")
+            return pp and pp.Position
+        end
+        return nil
     end)
     return ok2 and p or nil
 end
@@ -110,7 +139,6 @@ local function sound(id)
 end
 local SFX = { ok=12221967, fail=4612375236, buy=9118823103 }
 
--- TP
 local _lastTPAt = 0
 local function tpTo(p)
     if not p or not getRoot() then return false end
@@ -130,13 +158,11 @@ local function tpTo(p)
     return r3 and (r3.Position-p).Magnitude < 40
 end
 
--- ═════════ STATE ═════════
 local S = {
-    SpawnPos = nil,
-    Items = {},       -- [itemId] = {id, name, category, shopName, prompt, click, obj, pos, dist, price}
-    Selected = {},    -- [itemId] = true
-    ByShop = {},      -- [category] = {items={itemId...}, shopName=, shopObj=}
-    Expanded = {},    -- [category] = true/false
+    Items = {},
+    Selected = {},
+    ByShop = {},
+    Expanded = {},
     AutoBuyInterval = 0.15,
     AutoBuyLoop = false,
     AntiAFK = true,
@@ -151,10 +177,10 @@ local S = {
     AFKThread = nil,
     AFKStats = {actions=0, lastAction="-", lastOk=false},
     ScanStats = {shops=0, items=0, time=0},
+    DebugLines = {},
 }
 
--- Load/save
-local CFG = "kaisar_autobuy_v3.json"
+local CFG = "kaisar_autobuy_v4.json"
 local function loadCfg()
     if not API.readfile then return end
     local ok2,d = pcall(function() return readfile(CFG) end)
@@ -187,7 +213,6 @@ local function saveCfg()
 end
 loadCfg()
 
--- PlayerGui
 local PG = nil
 do
     local t0 = tick()
@@ -201,18 +226,19 @@ if not PG then warn("[AutoBuy] нет PlayerGui"); return end
 print("[AutoBuy] PlayerGui OK")
 
 for _,o in ipairs(PG:GetChildren()) do
-    if o:IsA("ScreenGui") and (o.Name=="KaisarAutoBuy" or o.Name=="KaisarAutoBuyV3") then pcall(function() o:Destroy() end) end
+    if o:IsA("ScreenGui") and (string.find(o.Name, "KaisarAutoBuy", 1, true)) then
+        pcall(function() o:Destroy() end)
+    end
 end
 
--- Log
 local logLines, logLbl = {}, nil
 local function log(msg, color)
     table.insert(logLines, 1, {text=tostring(msg), color=color or C.text2})
-    if #logLines > 40 then table.remove(logLines) end
+    if #logLines > 60 then table.remove(logLines) end
     if logLbl then
         pcall(function()
             local arr = {}
-            for i=1,math.min(8,#logLines) do
+            for i=1,math.min(12,#logLines) do
                 local l = logLines[i]
                 table.insert(arr, ('<font color="#%s">%s</font>'):format(l.color:ToHex(), l.text))
             end
@@ -222,174 +248,315 @@ local function log(msg, color)
     print("[AutoBuy] "..tostring(msg))
 end
 
--- ═════════ ПОИСК ШОПОВ ═════════
+-- ═════════ ПОИСК ШОПОВ (fuzzy + PlayerGui) ═════════
 local function findShops()
-    local found = {}  -- {[category] = {obj=, shopName=, def=}}
-    local desc_ok, desc = pcall(function() return WS:GetDescendants() end)
-    if not desc_ok or not desc then return found end
+    local found = {}
+    local scannedSet = {}
 
-    for _,o in ipairs(desc) do
-        pcall(function()
-            if o == WS then return end
-            local nm = o.Name
-            for shopFullName, def in pairs(SHOP_DEFS) do
-                -- Точное имя ИЛИ содержит полное имя как часть (на случай "EggShopNpc1", "EggShopNpc2")
-                if nm == shopFullName or string.find(nm, shopFullName, 1, true) then
-                    -- это Model/Folder - магазин
-                    if o:IsA("Model") or o:IsA("Folder") or o:IsA("BasePart") then
-                        if not found[def.category] then
-                            found[def.category] = {objs = {}, def = def}
-                        end
-                        table.insert(found[def.category].objs, o)
-                    end
-                end
+    local function checkName(obj)
+        if not obj or not obj.Name then return end
+        local cat, how = detectShopCategory(obj.Name)
+        if cat then
+            if not found[cat] then
+                found[cat] = {objs = {}, def = SHOP_DEFS[cat], paths = {}}
             end
-        end)
+            table.insert(found[cat].objs, obj)
+            local path = tostring(obj:GetFullName())
+            table.insert(found[cat].paths, {obj=obj, path=path, match=how})
+        end
     end
+
+    -- 1. Скан Workspace
+    local dOk, desc = pcall(function() return WS:GetDescendants() end)
+    if dOk and desc then
+        for _,o in ipairs(desc) do
+            pcall(checkName, o)
+        end
+    end
+
+    -- 2. Скан PlayerGui (UI-шопы)
+    local pgOk, pgDesc = pcall(function() return PG:GetDescendants() end)
+    if pgOk and pgDesc then
+        for _,o in ipairs(pgDesc) do
+            pcall(checkName, o)
+        end
+    end
+
+    -- 3. Скан ReplicatedStorage (некоторые шопы там)
+    local rs = game:GetService("ReplicatedStorage")
+    local rsOk, rsDesc = pcall(function() return rs:GetDescendants() end)
+    if rsOk and rsDesc then
+        for _,o in ipairs(rsDesc) do
+            pcall(checkName, o)
+        end
+    end
+
     return found
 end
 
--- Извлечь товары из одного шопа (по ProximityPrompt и ClickDetector)
-local function extractShopItems(shopObj, category, def)
+-- ═════════ ИЗВЛЕЧЕНИЕ ТОВАРОВ ═════════
+local function extractItemsFromShop(shopObj, category, def)
     local items = {}
     if not shopObj or not shopObj.Parent then return items end
 
     local root = getRoot()
     local myPos = root and root.Position or Vector3.zero
+    local shopPos = objPos(shopObj)
 
-    -- 1. Ищем все ProximityPrompt внутри
-    local pOk, prompts = pcall(function() return shopObj:GetDescendants() end)
-    if pOk and prompts then
-        for _,o in ipairs(prompts) do
+    -- Собираем ВСЕ потомки
+    local dOk, desc = pcall(function() return shopObj:GetDescendants() end)
+    if not dOk or not desc then return items end
+
+    for _,o in ipairs(desc) do
+        pcall(function()
+            local itemName = nil
+            local kind = nil
+            local price = nil
+
             if o:IsA("ProximityPrompt") and o.Enabled then
-                -- Имя товара: ObjectText, если пусто → Parent.Name
-                local itemName = o.ObjectText
-                if not itemName or itemName == "" then
-                    itemName = o.Parent and o.Parent.Name or "?"
+                itemName = (o.ObjectText ~= "" and o.ObjectText) or (o.Parent and o.Parent.Name) or "?"
+                kind = "prompt"
+            elseif o:IsA("ClickDetector") then
+                if o.Enabled ~= false then
+                    itemName = (o.Parent and o.Parent.Name) or "?"
+                    kind = "click"
                 end
-
-                -- Позиция
-                local pos = objPos(o.Parent)
-                if not pos then pos = objPos(shopObj) end
-                if not pos then pos = myPos end
-                local dist = (pos - myPos).Magnitude
-
-                -- Уникальный ID
-                local idKey = "p|"..category.."|"..itemName.."|"..makePosKey(pos)
-
-                table.insert(items, {
-                    id = idKey,
-                    name = itemName,
-                    category = category,
-                    shopName = def.name,
-                    shopIcon = def.icon,
-                    shopColor = def.color,
-                    prompt = o,
-                    click = nil,
-                    obj = o.Parent,
-                    shopObj = shopObj,
-                    pos = pos,
-                    dist = dist,
-                    price = nil,
-                    kind = "prompt",
-                })
-            end
-        end
-    end
-
-    -- 2. Ищем все ClickDetector внутри
-    local cOk, allDesc = pcall(function() return shopObj:GetDescendants() end)
-    if cOk and allDesc then
-        for _,o in ipairs(allDesc) do
-            if o:IsA("ClickDetector") and o.Enabled ~= false then
-                -- Имя: Parent.Name или ищем TextLabel рядом
-                local itemName = o.Parent and o.Parent.Name or "?"
-                -- Попробовать найти TextLabel с именем в родителе
-                local p = o.Parent
-                if p then
-                    for _,d in ipairs(p:GetDescendants()) do
-                        if d:IsA("TextLabel") and d.Text and #d.Text > 0 and #d.Text < 40 then
-                            -- похоже на название товара
-                            local lw = string.lower(d.Text)
-                            if not string.find(lw, "price", 1, true) and not string.find(lw, "cost", 1, true) and not string.find(lw, "$", 1, true) then
-                                itemName = d.Text
-                                break
-                            end
-                        end
+            elseif o:IsA("TextButton") then
+                if o.Visible ~= false and o.Text and #o.Text > 0 and #o.Text < 60 then
+                    -- Отфильтровать заголовки
+                    local lowTxt = string.lower(o.Text)
+                    if not (string.find(lowTxt, "close", 1, true) or string.find(lowTxt, "buy", 1, true) and false
+                        or string.find(lowTxt, "cancel", 1, true) or string.find(lowTxt, "back", 1, true)
+                        or string.find(lowTxt, "ok", 1, true) and #o.Text < 4) then
+                        itemName = o.Text
+                        kind = "ui.text"
                     end
                 end
-
-                local pos = objPos(o.Parent)
-                if not pos then pos = objPos(shopObj) end
-                if not pos then pos = myPos end
-                local dist = (pos - myPos).Magnitude
-
-                local idKey = "c|"..category.."|"..itemName.."|"..makePosKey(pos)
-
-                table.insert(items, {
-                    id = idKey,
-                    name = itemName,
-                    category = category,
-                    shopName = def.name,
-                    shopIcon = def.icon,
-                    shopColor = def.color,
-                    prompt = nil,
-                    click = o,
-                    obj = o.Parent,
-                    shopObj = shopObj,
-                    pos = pos,
-                    dist = dist,
-                    price = nil,
-                    kind = "click",
-                })
+            elseif o:IsA("ImageButton") then
+                if o.Visible ~= false then
+                    itemName = (o.Name and #o.Name > 1) and o.Name or (o.Parent and o.Parent.Name) or "?"
+                    kind = "ui.image"
+                end
+            elseif o:IsA("ViewportFrame") then
+                -- пропускаем - не товар
             end
-        end
+
+            if not itemName or not kind then return end
+
+            -- Позиция
+            local pos = objPos(o) or objPos(o.Parent) or shopPos or myPos
+            local dist = (pos - myPos).Magnitude
+
+            -- Цена
+            local parentObj = o.Parent or shopObj
+            for _,attr in ipairs({"Price","Cost","Value","Amount","price","cost"}) do
+                local okA,v = pcall(function() return parentObj:GetAttribute(attr) end)
+                if okA and v ~= nil then price = tostring(v); break end
+            end
+
+            local idKey = kind.."|"..category.."|"..itemName.."|"..makePosKey(pos)
+
+            table.insert(items, {
+                id = idKey,
+                name = itemName,
+                category = category,
+                shopName = def.name,
+                shopIcon = def.icon,
+                shopColor = def.color,
+                prompt = (kind == "prompt") and o or nil,
+                click = (kind == "click") and o or nil,
+                button = (kind == "ui.text" or kind == "ui.image") and o or nil,
+                obj = o,
+                shopObj = shopObj,
+                pos = pos,
+                dist = dist,
+                price = price,
+                kind = kind,
+            })
+        end)
     end
 
     return items
 end
 
+-- ═════════ DEBUG DUMP ═════════
+local function debugDump()
+    S.DebugLines = {}
+    local function dline(s, col)
+        table.insert(S.DebugLines, {text=s, color=col or C.text2})
+    end
+
+    dline("=== DEBUG DUMP ===", C.gold)
+    dline("workspace descendants: "..tostring(#workspace:GetDescendants()), C.dim)
+    dline("PlayerGui descendants: "..tostring(#PG:GetDescendants()), C.dim)
+
+    -- Ищем ВСЁ что похоже на shop
+    dline("--- похожие на shop ---", C.cyan)
+    local found = 0
+    for _,o in ipairs(workspace:GetDescendants()) do
+        pcall(function()
+            if o.Name and string.find(string.lower(o.Name), "shop", 1, true) then
+                dline(o:GetFullName().." ["..o.ClassName.."]", C.text2)
+                found = found + 1
+                if found > 30 then return end
+            end
+        end)
+    end
+    dline(("найдено похожих: %d"):format(found), C.dim)
+
+    -- Проверяем каждый тип шопа отдельно
+    for cat, def in pairs(SHOP_DEFS) do
+        dline(("--- %s (%s) ---"):format(def.name, cat), def.color)
+        local cnt = 0
+        for _,o in ipairs(workspace:GetDescendants()) do
+            pcall(function()
+                local c, how = detectShopCategory(o.Name)
+                if c == cat then
+                    dline("  MATCH ["..how.."] "..o:GetFullName().." ["..o.ClassName.."]", def.color)
+                    -- что внутри?
+                    local prompts, clicks, texts, images = 0, 0, 0, 0
+                    for _,d in ipairs(o:GetDescendants()) do
+                        if d:IsA("ProximityPrompt") then prompts = prompts + 1
+                        elseif d:IsA("ClickDetector") then clicks = clicks + 1
+                        elseif d:IsA("TextButton") then texts = texts + 1
+                        elseif d:IsA("ImageButton") then images = images + 1 end
+                    end
+                    dline(("    prompts=%d clicks=%d textBtn=%d imgBtn=%d"):format(prompts, clicks, texts, images), C.cyan)
+                    cnt = cnt + 1
+                end
+            end)
+        end
+        if cnt == 0 then
+            dline("  НЕ НАЙДЕН", C.red)
+        end
+    end
+
+    -- Показываем в логе
+    logLines = {}
+    for _,l in ipairs(S.DebugLines) do
+        table.insert(logLines, 1, l)
+    end
+    if logLbl then
+        pcall(function()
+            local arr = {}
+            for i=1,math.min(20,#logLines) do
+                local l = logLines[i]
+                table.insert(arr, ('<font color="#%s">%s</font>'):format(l.color:ToHex(), l.text))
+            end
+            logLbl.Text = table.concat(arr, "\n")
+        end)
+    end
+    print("[AutoBuy DEBUG]")
+    for _,l in ipairs(S.DebugLines) do
+        print("  "..l.text)
+    end
+end
+
+-- ═════════ СКАН ═════════
 local function scanShops(onProgress)
     local t0 = tick()
     S.Items = {}
     S.ByShop = {}
-    S.ScanStats.shops = 0
-    S.ScanStats.items = 0
 
-    log("ищу магазины: EggShopNpc / GearShopNpc / SeedShopNpc / ShopElfNpc", C.cyan)
-    local shops = findShops()
+    log("поиск магазинов...", C.cyan)
+    local found = findShops()
 
-    local totalItems = 0
     local shopCount = 0
-    for cat, info in pairs(shops) do
+    local totalItems = 0
+    for cat, info in pairs(found) do
         shopCount = shopCount + 1
         S.ByShop[cat] = {
             def = info.def,
             shopObjs = info.objs,
             items = {},
+            found = #info.objs,
         }
+        log(("  [%s] %d объект(ов) найдено"):format(cat, #info.objs), info.def.color)
         for _,shopObj in ipairs(info.objs) do
             if shopObj and shopObj.Parent then
-                local items = extractShopItems(shopObj, cat, info.def)
+                local items = extractItemsFromShop(shopObj, cat, info.def)
                 for _,it in ipairs(items) do
-                    S.Items[it.id] = it
-                    table.insert(S.ByShop[cat].items, it.id)
-                    totalItems = totalItems + 1
+                    if not S.Items[it.id] then
+                        S.Items[it.id] = it
+                        table.insert(S.ByShop[cat].items, it.id)
+                        totalItems = totalItems + 1
+                    end
                 end
+                log(("    %s: %d товаров"):format(shopObj.Name, #items), C.text2)
             end
         end
-        if onProgress then pcall(onProgress, shopCount, shopCount, totalItems) end
+        if onProgress then pcall(onProgress, shopCount, totalItems) end
         task.wait()
+    end
+
+    -- Если магазины в PlayerGui (UI-шоп) - тоже ищем по имени
+    if shopCount == 0 then
+        log("не найдено в workspace, проверяю PlayerGui...", C.gold)
+        local pgOk, pgDesc = pcall(function() return PG:GetDescendants() end)
+        if pgOk and pgDesc then
+            for _,o in ipairs(pgDesc) do
+                pcall(function()
+                    local cat, how = detectShopCategory(o.Name)
+                    if cat then
+                        if not S.ByShop[cat] then
+                            S.ByShop[cat] = {def=SHOP_DEFS[cat], shopObjs={}, items={}, found=0}
+                        end
+                        table.insert(S.ByShop[cat].shopObjs, o)
+                        S.ByShop[cat].found = S.ByShop[cat].found + 1
+                        local items = extractItemsFromShop(o, cat, SHOP_DEFS[cat])
+                        for _,it in ipairs(items) do
+                            if not S.Items[it.id] then
+                                S.Items[it.id] = it
+                                table.insert(S.ByShop[cat].items, it.id)
+                                totalItems = totalItems + 1
+                            end
+                        end
+                    end
+                end)
+            end
+        end
     end
 
     S.ScanStats.shops = shopCount
     S.ScanStats.items = totalItems
     S.ScanStats.time = tick() - t0
-    log(("найдено: %d магазинов, %d товаров за %.2fs"):format(shopCount, totalItems, S.ScanStats.time), C.green)
+    log(("=== ИТОГ: %d магазинов, %d товаров за %.2fs ==="):format(shopCount, totalItems, S.ScanStats.time),
+        totalItems > 0 and C.green or C.red)
     return totalItems
 end
 
--- ═════════ ПОКУПКА ОДНОГО ТОВАРА (мгновенно, без TP) ═════════
+-- ═════════ ПОКУПКА ═════════
+local function clickUIButton(btn)
+    if not btn or not btn.Parent then return false end
+    if not VU or not vu_ok then
+        -- fallback: попробовать MouseButton1Click через VIM
+        if VIM and vim_ok then
+            local ok2 = pcall(function()
+                local pos = btn.AbsolutePosition
+                local size = btn.AbsoluteSize
+                local cx = pos.X + size.X / 2
+                local cy = pos.Y + size.Y / 2
+                VIM:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+                task.wait(0.03)
+                VIM:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+            end)
+            return ok2
+        end
+        return false
+    end
+    -- VU клик по координатам кнопки
+    return pcall(function()
+        local pos = btn.AbsolutePosition
+        local size = btn.AbsoluteSize
+        local cx = pos.X + size.X / 2
+        local cy = pos.Y + size.Y / 2
+        VU:CaptureController()
+        VU:Button1Down(Vector2.new(cx, cy))
+        task.wait(0.05)
+        VU:Button1Up(Vector2.new(cx, cy))
+    end)
+end
+
 local function buyOne(item)
     if not item then return false, "no-item" end
 
@@ -398,19 +565,23 @@ local function buyOne(item)
     local beforeObj = item.obj and item.obj.Parent ~= nil
     local beforePrompt = item.prompt and item.prompt.Parent and item.prompt.Enabled
 
-    -- 1. fireclickdetector (мгновенно, без дистанции)
-    if item.click and item.click.Parent and API.fireclickdetector then
-        pcall(function() fireclickdetector(item.click, 5) end)
-    end
-
-    -- 2. fireproximityprompt (мгновенно на любом расстоянии)
+    -- 1. ProximityPrompt
     if item.prompt and item.prompt.Parent and item.prompt.Enabled and API.fireproximityprompt then
         pcall(function() fireproximityprompt(item.prompt) end)
     end
 
-    task.wait(0.08)
+    -- 2. ClickDetector
+    if item.click and item.click.Parent and API.fireclickdetector then
+        pcall(function() fireclickdetector(item.click, 5) end)
+    end
 
-    -- 3. Проверка результата
+    -- 3. TextButton / ImageButton
+    if item.button and item.button.Parent then
+        pcall(function() clickUIButton(item.button) end)
+    end
+
+    task.wait(0.1)
+
     local afterBP = countBP()
     local afterHand = countHand()
     local afterObj = item.obj and item.obj.Parent ~= nil
@@ -421,7 +592,7 @@ local function buyOne(item)
     if beforeObj and not afterObj then return true, "removed" end
     if beforePrompt and not afterPrompt then return true, "prompt-off" end
 
-    -- 4. Fallback: InputHold для prompt с HoldDuration
+    -- 4. Hold для prompt
     if item.prompt and item.prompt.Parent and item.prompt.Enabled then
         local hd = item.prompt.HoldDuration or 0
         if hd > 0.1 then
@@ -431,8 +602,8 @@ local function buyOne(item)
             task.wait(0.1)
             local bp2 = countBP()
             local hand2 = countHand()
-            if bp2 > beforeBP then return true, "backpack-hold+"..(bp2-beforeBP) end
-            if hand2 > beforeHand then return true, "hand-hold+"..(hand2-beforeHand) end
+            if bp2 > beforeBP then return true, "hold-bp+"..(bp2-beforeBP) end
+            if hand2 > beforeHand then return true, "hold-hand+"..(hand2-beforeHand) end
         end
     end
 
@@ -463,7 +634,7 @@ local function startAutoBuy()
                 S.LastBuyStatus = "OK "..tostring(why)
                 log(("✓ [%d/%d] %s (%s) — %s"):format(i, total, item.name, item.shopName, tostring(why)), C.green)
                 sound(SFX.ok)
-                S.Selected[item.id] = nil  -- снимаем галочку
+                S.Selected[item.id] = nil
             else
                 S.TotalBuyFail = S.TotalBuyFail + 1
                 S.LastBuyStatus = "FAIL "..tostring(why)
@@ -473,9 +644,6 @@ local function startAutoBuy()
         end
         log(("=== АВТОБАЙ: %d успех / %d провал ==="):format(S.TotalBuySuccess, S.TotalBuyFail), C.accent)
         saveCfg()
-        if S.AutoBuyLoop then
-            log("loop ON — повторный скан и цикл", C.cyan)
-        end
         S.AutoThread = nil
     end)
     return true
@@ -524,7 +692,7 @@ local afkActions = {
         end)
     end,
 }
-local afkQueue = {"hum_move","vu_capture","hum_jump","vim_hold","hum_move","camera_rotate","vu_capture","hum_jump"}
+local afkQueue = {"hum_move","vu_capture","hum_jump","vim_hold","hum_move","camera_rotate"}
 local afkQIdx = 1
 local function runAFKAction()
     local name = afkQueue[afkQIdx]
@@ -557,7 +725,7 @@ end
 
 -- ═════════ UI ═════════
 local gui = Instance.new("ScreenGui")
-gui.Name = "KaisarAutoBuyV3"; gui.ResetOnSpawn = false; gui.DisplayOrder = 100
+gui.Name = "KaisarAutoBuyV4"; gui.ResetOnSpawn = false; gui.DisplayOrder = 100
 pcall(function() gui.ZIndexBehavior = Enum.ZIndexBehavior.Global end)
 pcall(function() gui.IgnoreGuiInset = true end)
 gui.Parent = PG
@@ -572,7 +740,6 @@ local function infoBadge(parent, text, color, order, height)
     return l
 end
 
--- MINI-ПЛАШКА
 local miniPanel = mk("Frame", {
     Size = UDim2.new(0, 260, 0, 64), Position = UDim2.new(1, -272, 0, 12),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ZIndex = 50,
@@ -602,7 +769,6 @@ local miniOpen = mk("TextButton", { Size = UDim2.new(0,20,0,20), Position = UDim
     AutoButtonColor = false, Active = true, ZIndex = 52 }, miniPanel)
 round(miniOpen, 4); stroke(miniOpen, C.border, 1, 0.4)
 
--- drag mini
 do
     local dragging, ds, sp = false, nil, nil
     miniPanel.InputBegan:Connect(function(i)
@@ -621,8 +787,7 @@ do
     end)
 end
 
--- Главное окно
-local WIN_W, WIN_H = 540, 720
+local WIN_W, WIN_H = 540, 740
 local win = mk("Frame", { Size = UDim2.new(0,WIN_W,0,WIN_H),
     Position = UDim2.new(0.5,-WIN_W/2,0.5,-WIN_H/2),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 1 }, gui)
@@ -646,14 +811,14 @@ round(logoF, 10); gradTri(logoF, C.accent, C.neon, C.accent2, 135)
 mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "K",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 20, ZIndex = 4 }, logoF)
 local titleL = mk("TextLabel", { Size = UDim2.new(0,340,0,20), Position = UDim2.new(0,58,0,8),
-    BackgroundTransparency = 1, Text = "AUTO BUY · SHOPS",
+    BackgroundTransparency = 1, Text = "AUTO BUY · 4 SHOPS",
     TextColor3 = C.text, Font = Enum.Font.GothamBlack, TextSize = 15,
     TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 local tg = Instance.new("UIGradient")
 tg.Color = ColorSequence.new({ColorSequenceKeypoint.new(0,C.text),ColorSequenceKeypoint.new(0.5,C.neon),ColorSequenceKeypoint.new(1,C.cyan)})
 tg.Parent = titleL
-local verBadge = mk("TextLabel", { Size = UDim2.new(0,40,0,14), Position = UDim2.new(0,178,0,12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v3",
+local verBadge = mk("TextLabel", { Size = UDim2.new(0,40,0,14), Position = UDim2.new(0,196,0,12),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v4",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
@@ -674,7 +839,6 @@ mkHeaderBtn("X", -30, C.red, function()
     saveCfg(); stopAutoBuy(); stopAntiAFK(); gui:Destroy()
 end).BackgroundColor3 = C.red
 
--- drag win
 do
     local dragging, ds, sp = false, nil, nil
     header.InputBegan:Connect(function(i)
@@ -693,7 +857,6 @@ do
     end)
 end
 
--- Tabs
 local tabBar = mk("Frame", { Size = UDim2.new(1,-20,0,38), Position = UDim2.new(0,10,0,64),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
 round(tabBar, 10); stroke(tabBar, C.border, 1, 0.4); pad(tabBar, 4)
@@ -861,13 +1024,13 @@ shopsOrd = shopsOrd + 1
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
     Padding = UDim.new(0,4), VerticalAlignment = Enum.VerticalAlignment.Center }, btnScanRow)
 
-local rebuildShopList  -- forward declaration
+local rebuildShopList
 
 local function doScanUI()
-    scanStatusBadge.Text = "Сканирую шопы..."
+    scanStatusBadge.Text = "Сканирую..."
     scanStatusBadge.TextColor3 = C.cyan
     task.spawn(function()
-        local n = scanShops(function(shopsDone, shopsTotal, itemsTotal)
+        local n = scanShops(function(shopsDone, itemsTotal)
             if scanStatusBadge then
                 scanStatusBadge.Text = ("%d шопов · %d товаров"):format(shopsDone, itemsTotal)
             end
@@ -875,12 +1038,12 @@ local function doScanUI()
         local sc = 0
         for _ in pairs(S.ByShop) do sc = sc + 1 end
         scanStatusBadge.Text = ("OK: %d шопов, %d товаров"):format(sc, n)
-        scanStatusBadge.TextColor3 = C.green
+        scanStatusBadge.TextColor3 = n > 0 and C.green or C.red
         if rebuildShopList then rebuildShopList() end
     end)
 end
 
-mkRowBtn(btnScanRow, "Сканировать шопы", C.accent, doScanUI, 0.5)
+mkRowBtn(btnScanRow, "Сканировать", C.accent, doScanUI, 0.34)
 mkRowBtn(btnScanRow, "Выбрать всё", C.green, function()
     for _,cat in pairs(S.ByShop) do
         for _,itemId in ipairs(cat.items) do
@@ -889,16 +1052,19 @@ mkRowBtn(btnScanRow, "Выбрать всё", C.green, function()
     end
     saveCfg()
     if rebuildShopList then rebuildShopList() end
-end, 0.25)
+end, 0.22)
 mkRowBtn(btnScanRow, "Снять", C.red, function()
     S.Selected = {}
     saveCfg()
     if rebuildShopList then rebuildShopList() end
-end, 0.25)
+end, 0.22)
+mkRowBtn(btnScanRow, "DEBUG", C.orange, function()
+    debugDump()
+end, 0.22)
 
-section(tabShops, "Товары в магазинах", "B", shopsOrd, C.gold); shopsOrd = shopsOrd + 1
+section(tabShops, "Товары", "B", shopsOrd, C.gold); shopsOrd = shopsOrd + 1
 
-local shopsScroll = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,400), BackgroundColor3 = C.bgDeep,
+local shopsScroll = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,420), BackgroundColor3 = C.bgDeep,
     BorderSizePixel = 0, CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
     ScrollBarImageColor3 = C.accent, LayoutOrder = shopsOrd, ZIndex = 3 }, tabShops)
 round(shopsScroll, 8); stroke(shopsScroll, C.border, 1, 0.5); pad(shopsScroll, 5)
@@ -914,16 +1080,16 @@ rebuildShopList = function()
     local isEmpty = true
     for _ in pairs(S.ByShop) do isEmpty = false; break end
     if isEmpty then
-        local e = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card2, BorderSizePixel = 0, ZIndex = 4 }, shopsScroll)
+        local e = mk("Frame", { Size = UDim2.new(1,0,0,60), BackgroundColor3 = C.card2, BorderSizePixel = 0, ZIndex = 4 }, shopsScroll)
         round(e, 6)
         mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
-            BackgroundTransparency = 1, Text = "Нажми Сканировать шопы",
+            BackgroundTransparency = 1, Text = "Пусто. Нажми Сканировать\nЕсли не работает — нажми DEBUG",
             TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
-            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5 }, e)
+            TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
+            TextWrapped = true, ZIndex = 5 }, e)
         return
     end
 
-    -- порядок категорий
     local catOrder = {"eggs", "gear", "seeds", "event"}
     for _,cat in ipairs(catOrder) do
         local shop = S.ByShop[cat]
@@ -932,41 +1098,45 @@ rebuildShopList = function()
             S.Expanded[cat] = isExp
             local def = shop.def
             local itemsCount = #shop.items
-            if itemsCount > 0 then
-                local cardH = isExp and (44 + itemsCount*30 + 8) or 44
-                local card = mk("Frame", { Size = UDim2.new(1,0,0,cardH),
-                    BackgroundColor3 = C.card, BorderSizePixel = 0, ZIndex = 4 }, shopsScroll)
-                round(card, 8); stroke(card, isExp and def.color or C.border, 2, isExp and 0 or 0.5)
+            local isEmptyShop = itemsCount == 0
 
-                local shopSelected = 0
-                for _,itemId in ipairs(shop.items) do
-                    if S.Selected[itemId] then shopSelected = shopSelected + 1 end
-                end
+            local cardH = isExp and (44 + (isEmptyShop and 30 or itemsCount*30) + 8) or 44
+            local card = mk("Frame", { Size = UDim2.new(1,0,0,cardH),
+                BackgroundColor3 = C.card, BorderSizePixel = 0, ZIndex = 4 }, shopsScroll)
+            round(card, 8); stroke(card, isExp and def.color or C.border, 2, isExp and 0 or 0.5)
 
-                local headerBtn = mk("TextButton", { Size = UDim2.new(1,0,0,44), BackgroundColor3 = C.card2,
-                    BorderSizePixel = 0, Text = "", AutoButtonColor = false, Active = true, ZIndex = 5 }, card)
-                round(headerBtn, 8)
+            local shopSelected = 0
+            for _,itemId in ipairs(shop.items) do
+                if S.Selected[itemId] then shopSelected = shopSelected + 1 end
+            end
 
-                local arrow = mk("TextLabel", { Size = UDim2.new(0,20,0,44), Position = UDim2.new(0,4,0,0),
-                    BackgroundTransparency = 1, Text = isExp and "v" or ">",
-                    TextColor3 = def.color, Font = Enum.Font.GothamBlack, TextSize = 14,
-                    TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, card)
-                local shopIcon = mk("Frame", { Size = UDim2.new(0,28,0,28), Position = UDim2.new(0,28,0,8),
-                    BackgroundColor3 = def.color, BackgroundTransparency = 0.6, BorderSizePixel = 0, ZIndex = 6 }, card)
-                round(shopIcon, 6)
-                mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = def.icon,
-                    TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
-                    TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 7 }, shopIcon)
-                mk("TextLabel", { Size = UDim2.new(1,-180,0,16), Position = UDim2.new(0,66,0,8),
-                    BackgroundTransparency = 1, Text = def.name.."  ("..cat..")", TextColor3 = C.text,
-                    Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-                    TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 6 }, card)
-                mk("TextLabel", { Size = UDim2.new(1,-180,0,12), Position = UDim2.new(0,66,0,26),
-                    BackgroundTransparency = 1, Text = ("%d товаров · %d выбрано"):format(itemsCount, shopSelected),
-                    TextColor3 = shopSelected > 0 and C.green or C.dim,
-                    Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 6 }, card)
+            local headerBtn = mk("TextButton", { Size = UDim2.new(1,0,0,44), BackgroundColor3 = C.card2,
+                BorderSizePixel = 0, Text = "", AutoButtonColor = false, Active = true, ZIndex = 5 }, card)
+            round(headerBtn, 8)
 
-                -- Кнопка выбрать всё в категории
+            local arrow = mk("TextLabel", { Size = UDim2.new(0,20,0,44), Position = UDim2.new(0,4,0,0),
+                BackgroundTransparency = 1, Text = isExp and "v" or ">",
+                TextColor3 = def.color, Font = Enum.Font.GothamBlack, TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, card)
+            local shopIcon = mk("Frame", { Size = UDim2.new(0,28,0,28), Position = UDim2.new(0,28,0,8),
+                BackgroundColor3 = def.color, BackgroundTransparency = 0.6, BorderSizePixel = 0, ZIndex = 6 }, card)
+            round(shopIcon, 6)
+            mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = def.icon,
+                TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 7 }, shopIcon)
+
+            local headerInfo = ("%s  ·  %d товаров"):format(def.name, itemsCount)
+            if isEmptyShop then headerInfo = headerInfo.."  (пусто)" end
+            mk("TextLabel", { Size = UDim2.new(1,-180,0,16), Position = UDim2.new(0,66,0,8),
+                BackgroundTransparency = 1, Text = headerInfo, TextColor3 = C.text,
+                Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 6 }, card)
+            mk("TextLabel", { Size = UDim2.new(1,-180,0,12), Position = UDim2.new(0,66,0,26),
+                BackgroundTransparency = 1, Text = ("найдено объектов: %d · выбрано: %d"):format(shop.found or 0, shopSelected),
+                TextColor3 = shopSelected > 0 and C.green or C.dim,
+                Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 6 }, card)
+
+            if not isEmptyShop then
                 local selAllBtn = mk("TextButton", { Size = UDim2.new(0,54,0,22), Position = UDim2.new(1,-60,0,11),
                     BackgroundColor3 = C.green, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "Всё",
                     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
@@ -984,14 +1154,25 @@ rebuildShopList = function()
                         saveCfg(); rebuildShopList()
                     end)
                 end)
+            end
 
-                headerBtn.MouseButton1Click:Connect(function()
-                    S.Expanded[cat] = not S.Expanded[cat]
-                    rebuildShopList()
-                end)
+            headerBtn.MouseButton1Click:Connect(function()
+                S.Expanded[cat] = not S.Expanded[cat]
+                rebuildShopList()
+            end)
 
-                if isExp then
-                    local y = 48
+            if isExp then
+                local y = 48
+                if isEmptyShop then
+                    local row = mk("Frame", { Size = UDim2.new(1,-8,0,26), Position = UDim2.new(0,4,0,y),
+                        BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 5 }, card)
+                    round(row, 5)
+                    mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
+                        BackgroundTransparency = 1, Text = "пусто — нажми DEBUG и покажи что нашлось",
+                        TextColor3 = C.orange, Font = Enum.Font.GothamMedium, TextSize = 10,
+                        TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 6 }, row)
+                    y = y + 30
+                else
                     for _,itemId in ipairs(shop.items) do
                         local it = S.Items[itemId]
                         if it then
@@ -1020,7 +1201,6 @@ rebuildShopList = function()
                                 TextXAlignment = Enum.TextXAlignment.Left,
                                 TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 6 }, row)
 
-                            -- Кнопка покупки (ручная)
                             local buyBtn = mk("TextButton", { Size = UDim2.new(0,54,0,20), Position = UDim2.new(1,-60,0.5,-10),
                                 BackgroundColor3 = C.green, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "Купить",
                                 TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 8,
@@ -1034,7 +1214,6 @@ rebuildShopList = function()
                                 end)
                             end)
 
-                            -- Click area для чекбокса
                             local clickArea = mk("TextButton", { Size = UDim2.new(1,-115,1,0), Position = UDim2.new(0,0,0,0),
                                 BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 5 }, row)
                             clickArea.MouseButton1Click:Connect(function()
@@ -1078,15 +1257,13 @@ abOrd = abOrd + 1
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
     Padding = UDim.new(0,5), VerticalAlignment = Enum.VerticalAlignment.Center }, abBtnRow)
 
-mkRowBtn(abBtnRow, "СТАРТ АВТОБАЙ", C.green, function()
+mkRowBtn(abBtnRow, "СТАРТ", C.green, function()
     local hasSelected = false
     for _ in pairs(S.Selected) do hasSelected = true; break end
-    if not hasSelected then
-        log("ничего не выбрано — иди в Магазины", C.gold); return
-    end
+    if not hasSelected then log("ничего не выбрано — иди в Магазины", C.gold); return end
     local okStart = startAutoBuy()
     if okStart then
-        abStatusBadge.Text = "ON · работает"
+        abStatusBadge.Text = "ON"
         abStatusBadge.TextColor3 = C.green
         local s = abStatusBadge:FindFirstChildOfClass("UIStroke"); if s then s.Color = C.green end
     end
@@ -1118,8 +1295,8 @@ button(tabAutoBuy, "Сбросить статистику", C.red, function()
 end, abOrd); abOrd = abOrd + 1
 
 section(tabAutoBuy, "Лог", "L", abOrd, C.gold); abOrd = abOrd + 1
-logLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,200), BackgroundColor3 = C.bgDeep,
-    BorderSizePixel = 0, Text = "...", TextColor3 = C.text, Font = Enum.Font.Code, TextSize = 10,
+logLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,220), BackgroundColor3 = C.bgDeep,
+    BorderSizePixel = 0, Text = "...", TextColor3 = C.text, Font = Enum.Font.Code, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     TextWrapped = true, RichText = true, LayoutOrder = abOrd, ZIndex = 3 }, tabAutoBuy)
 round(logLbl, 8); stroke(logLbl, C.border, 1, 0.5); pad(logLbl, 6)
@@ -1145,18 +1322,15 @@ mkRowBtn(afkBtnRow, "Старт", C.green, function()
     afkStatusBadge.Text = "ON"
     afkStatusBadge.TextColor3 = C.green
     local s = afkStatusBadge:FindFirstChildOfClass("UIStroke"); if s then s.Color = C.green end
-    log("анти-афк включён", C.green)
 end, 0.33)
 mkRowBtn(afkBtnRow, "Стоп", C.red, function()
     stopAntiAFK()
     afkStatusBadge.Text = "OFF"
     afkStatusBadge.TextColor3 = C.dim
     local s = afkStatusBadge:FindFirstChildOfClass("UIStroke"); if s then s.Color = C.dim end
-    log("анти-афк выключен", C.gold)
 end, 0.33)
 mkRowBtn(afkBtnRow, "Триггер", C.cyan, function()
     runAFKAction()
-    log("выполнено действие", C.cyan)
 end, 0.33)
 
 section(tabAFK, "Интервал", "T", afkOrd, C.cyan); afkOrd = afkOrd + 1
@@ -1164,19 +1338,11 @@ slider(tabAFK, "Интервал (сек)", 3, 60, S.AntiAFKMicro, function(v)
     S.AntiAFKMicro = math.floor(v); saveCfg()
 end, afkOrd); afkOrd = afkOrd + 1
 
-section(tabAFK, "Инфо", "I", afkOrd, C.dim); afkOrd = afkOrd + 1
-infoBadge(tabAFK, ("API: FP=%s FD=%s"):format(
-    API.fireproximityprompt and "OK" or "no",
-    API.fireclickdetector and "OK" or "no"
-), C.dim, afkOrd, 22); afkOrd = afkOrd + 1
-
--- mini panel open
 miniOpen.MouseButton1Click:Connect(function()
     win.Visible = true; miniPanel.Visible = false
 end)
 miniPanel.Visible = false
 
--- Обновление статусов
 task.spawn(function()
     while gui and gui.Parent do
         task.wait(0.2)
@@ -1187,14 +1353,14 @@ task.spawn(function()
             miniStatus.TextColor3 = (abOn or afkOn) and C.green or C.dim
             miniDot.BackgroundColor3 = (abOn or afkOn) and C.green or C.red
             if abOn then
-                miniInfo.Text = ("BUY %d OK / %d FAIL · %s"):format(S.TotalBuySuccess, S.TotalBuyFail, S.LastBuyName)
+                miniInfo.Text = ("%d OK / %d FAIL · %s"):format(S.TotalBuySuccess, S.TotalBuyFail, S.LastBuyName)
             elseif afkOn then
                 miniInfo.Text = ("AFK %d · %s"):format(S.AFKStats.actions, S.AFKStats.lastAction)
             else
                 miniInfo.Text = "-"
             end
 
-            abStatusBadge.Text = abOn and ("ON · %d попыток"):format(S.TotalBuyAttempts) or "OFF"
+            abStatusBadge.Text = abOn and ("ON · "..S.TotalBuyAttempts.." попыток") or "OFF"
             abStatusBadge.TextColor3 = abOn and C.green or C.dim
             abStatBadge.Text = ("OK: %d · FAIL: %d · Попыток: %d"):format(S.TotalBuySuccess, S.TotalBuyFail, S.TotalBuyAttempts)
             abLastBadge.Text = S.LastBuyName ~= "-" and ("%s [%s]"):format(S.LastBuyName, S.LastBuyStatus) or "-"
@@ -1206,31 +1372,29 @@ task.spawn(function()
     end
 end)
 
--- Старт
 switchTab("shops")
 print("[AutoBuy] UI готов")
 
 task.spawn(function()
-    task.wait(0.3)
-    -- автоскан шопов
+    task.wait(0.5)
+    log("автоскан магазинов...", C.cyan)
     local n = scanShops()
     local sc = 0
     for _ in pairs(S.ByShop) do sc = sc + 1 end
     if scanStatusBadge then
         scanStatusBadge.Text = ("OK: %d шопов, %d товаров"):format(sc, n)
-        scanStatusBadge.TextColor3 = C.green
+        scanStatusBadge.TextColor3 = n > 0 and C.green or C.red
     end
     rebuildShopList()
 
     if S.AntiAFK then
         startAntiAFK()
-        log("анти-афк автозапуск", C.green)
     end
 end)
 
-log("Kaisar AutoBuy v3 готов · 4 магазина", C.green)
+log("Kaisar AutoBuy v4 готов", C.green)
 
 end)
 
-if ok then print("[Kaisar AutoBuy v3] OK")
-else warn("[Kaisar AutoBuy v3] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then print("[Kaisar AutoBuy v4] OK")
+else warn("[Kaisar AutoBuy v4] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
