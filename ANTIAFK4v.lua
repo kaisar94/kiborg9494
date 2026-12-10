@@ -1,7 +1,7 @@
--- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar AutoBuy + AntiAFK v1 — скан магазинов, выбор товаров, автобай, анти-афк
+-- Luau/Lua, Roblox executor, client-side
+-- Kaisar AutoBuy + AntiAFK v2 — исправлены синтаксические баги
 
-print("[Kaisar AutoBuy+AntiAFK] BOOT")
+print("[Kaisar AutoBuy+AntiAFK v2] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -13,10 +13,12 @@ local SoundSvc = game:GetService("SoundService")
 local WS = workspace
 local LP = Players.LocalPlayer
 
-local VIM = nil; do local ok2,s = pcall(function() return game:GetService("VirtualInputManager") end); if ok2 and s then VIM = s end end
-local VU = nil; do local ok2,s = pcall(function() return game:GetService("VirtualUser") end); if ok2 and s then VU = s end end
-local vim_ok = VIM and pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.A, false, game) end) or false
-local vu_ok = VU and pcall(function() VU:CaptureController() end) or false
+local VIM = nil; do local o,s = pcall(function() return game:GetService("VirtualInputManager") end); if o and s then VIM = s end end
+local VU = nil; do local o,s = pcall(function() return game:GetService("VirtualUser") end); if o and s then VU = s end end
+local vim_ok = false
+if VIM then vim_ok = pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.A, false, game) end) end
+local vu_ok = false
+if VU then vu_ok = pcall(function() VU:CaptureController() end) end
 
 local API = {
     fireclickdetector = type(fireclickdetector) == "function",
@@ -26,7 +28,14 @@ local API = {
     readfile = type(readfile) == "function",
 }
 
--- ═════════ ЦВЕТА ═════════
+-- Утилиты
+local function _clamp(v, mn, mx)
+    if v < mn then return mn end
+    if v > mx then return mx end
+    return v
+end
+
+-- Цвета
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
     card2=Color3.fromRGB(28,28,40), hover=Color3.fromRGB(46,46,66),
@@ -37,15 +46,19 @@ local C = {
     dim=Color3.fromRGB(120,120,140), border=Color3.fromRGB(48,48,68), border2=Color3.fromRGB(64,64,92),
 }
 
+-- UI помощники
 local function mk(cls, props, parent)
     local o = Instance.new(cls)
     for k,v in pairs(props) do pcall(function() o[k]=v end) end
-    o.Parent = parent; return o
+    o.Parent = parent
+    return o
 end
 local function round(o,r) local c=Instance.new("UICorner"); c.CornerRadius=UDim.new(0,r or 8); c.Parent=o; return c end
 local function stroke(o,col,th,tr)
     local s=Instance.new("UIStroke"); s.Color=col or C.border; s.Thickness=th or 1
-    s.Transparency=tr or 0; s.ApplyStrokeMode=Enum.ApplyStrokeMode.Border; s.Parent=o; return s
+    s.Transparency=tr or 0
+    pcall(function() s.ApplyStrokeMode=Enum.ApplyStrokeMode.Border end)
+    s.Parent=o; return s
 end
 local function pad(o,p)
     local pd=Instance.new("UIPadding")
@@ -61,6 +74,7 @@ end
 local function tween(o,ti,props) local t=TweenSvc:Create(o,ti,props); t:Play(); return t end
 local function fmtDist(d) if d>=1000 then return ("%.1fkm"):format(d/1000) end return ("%.0fm"):format(d) end
 
+-- Character helpers
 local function getHum() local c=LP.Character; return c and c:FindFirstChildOfClass("Humanoid") end
 local function getRoot() local c=LP.Character; return c and c:FindFirstChild("HumanoidRootPart") end
 local function getBP() return LP:FindFirstChildOfClass("Backpack") end
@@ -72,6 +86,10 @@ local function objPos(o)
     end)
     return ok2 and p or nil
 end
+local function makePosKey(pos)
+    if not pos then return "0_0_0" end
+    return string.format("%d_%d_%d", math.floor(pos.X), math.floor(pos.Y), math.floor(pos.Z))
+end
 local function sound(id)
     pcall(function()
         local s=Instance.new("Sound"); s.SoundId="rbxassetid://"..id
@@ -81,24 +99,11 @@ local function sound(id)
 end
 local SFX = { ok=12221967, fail=4612375236, tp=6895079853, buy=9118823103 }
 
--- ═════════ УТИЛИТЫ ═════════
-local function isShopString(s)
-    if type(s)~="string" then return false end
-    local l = string.lower(s)
-    for _,kw in ipairs({"shop","store","market","buy","purchase","купить","магаз","price","cost","$","coin","gold"}) do
-        if string.find(l, kw, 1, true) then return true end
-    end
-    return false
-end
-
--- ═════════ COOLDOWN TP ═════════
+-- TP
 local _lastTPAt = 0
-local function canTP() return tick() - _lastTPAt >= 0.08 end
-local function markTP() _lastTPAt = tick() end
-
 local function tpTo(p)
     if not p or not getRoot() then return false end
-    markTP()
+    _lastTPAt = tick()
     local r = getRoot()
     pcall(function() r.CFrame = CFrame.new(p) end)
     task.wait(0.05)
@@ -114,14 +119,43 @@ local function tpTo(p)
     return r3 and (r3.Position-p).Magnitude < 40
 end
 
--- ═════════ СОСТОЯНИЕ ═════════
+-- Магазин эвристики
+local function isShopString(s)
+    if type(s)~="string" then return false end
+    local l = string.lower(s)
+    for _,kw in ipairs({"shop","store","market","buy","purchase","купить","магаз","price","cost","coin","gold","$"}) do
+        if string.find(l, kw, 1, true) then return true end
+    end
+    return false
+end
+
+local function detectShopAncestor(prompt)
+    local cur = prompt.Parent
+    local levelsUp = 0
+    local best = nil
+    while cur and cur ~= WS and levelsUp < 6 do
+        if cur:IsA("Model") or cur:IsA("Folder") then
+            if isShopString(cur.Name) then return cur end
+            if not best then best = cur end
+        end
+        cur = cur.Parent
+        levelsUp = levelsUp + 1
+    end
+    local p1 = prompt.Parent
+    local p2 = p1 and p1.Parent
+    local p3 = p2 and p2.Parent
+    if p3 and p3 ~= WS and (p3:IsA("Model") or p3:IsA("Folder")) then return p3 end
+    if p2 and p2 ~= WS and (p2:IsA("Model") or p2:IsA("Folder")) then return p2 end
+    return best or (p1 and p1.Parent) or p1
+end
+
+-- State
 local S = {
     SpawnPos = nil,
-    Items = {},         -- {id, name, action, price, kind, pos, obj, prompt, shopName, shopKey, dist}
-    Selected = {},      -- [itemId] = true
-    Shops = {},         -- {[shopKey] = {name=, items={itemId...}}}
-    Expanded = {},      -- [shopKey] = true/false
-    ShopFilter = "",    -- текстовый фильтр магазинов
+    Items = {},
+    Selected = {},
+    Shops = {},
+    Expanded = {},
     ScanRange = 5e8,
     AutoBuy = false,
     AutoBuyInterval = 1.0,
@@ -130,17 +164,15 @@ local S = {
     AntiAFK = true,
     AntiAFKMicro = 8,
     Verbose = true,
-    // Stats
     TotalBuyAttempts = 0,
     TotalBuySuccess = 0,
     TotalBuyFail = 0,
-    LastBuyName = "—",
+    LastBuyName = "-",
     LastBuyStatus = "",
     AutoThread = nil,
     AFKThread = nil,
     ScanStats = {shops=0, items=0, time=0},
-    AFKStats = {actions=0, lastAction="—", lastOk=false},
-    TPBackOnFail = true,
+    AFKStats = {actions=0, lastAction="-", lastOk=false},
 }
 
 -- Load/save
@@ -151,13 +183,13 @@ local function loadCfg()
     if not ok2 or not d or d=="" then return end
     local ok3,c = pcall(function() return HttpSvc:JSONDecode(d) end)
     if ok3 and type(c)=="table" then
-        S.AutoBuyInterval = tonumber(c.AutoBuyInterval) or S.AutoBuyInterval
-        S.AutoBuyLoop = c.AutoBuyLoop == true
-        S.AutoBuyTP = c.AutoBuyTP ~= false
-        S.AntiAFK = c.AntiAFK ~= false
-        S.AntiAFKMicro = tonumber(c.AntiAFKMicro) or S.AntiAFKMicro
-        S.Verbose = c.Verbose ~= false
-        S.ScanRange = tonumber(c.ScanRange) or S.ScanRange
+        if tonumber(c.AutoBuyInterval) then S.AutoBuyInterval = tonumber(c.AutoBuyInterval) end
+        if c.AutoBuyLoop ~= nil then S.AutoBuyLoop = c.AutoBuyLoop == true end
+        if c.AutoBuyTP ~= nil then S.AutoBuyTP = c.AutoBuyTP ~= false end
+        if c.AntiAFK ~= nil then S.AntiAFK = c.AntiAFK ~= false end
+        if tonumber(c.AntiAFKMicro) then S.AntiAFKMicro = tonumber(c.AntiAFKMicro) end
+        if c.Verbose ~= nil then S.Verbose = c.Verbose ~= false end
+        if tonumber(c.ScanRange) then S.ScanRange = tonumber(c.ScanRange) end
         if type(c.Selected)=="table" then
             for k,v in pairs(c.Selected) do if v then S.Selected[k] = true end end
         end
@@ -183,23 +215,25 @@ local function saveCfg()
 end
 loadCfg()
 
--- ═════════ PlayerGui ═════════
-local PG
+-- PlayerGui с ретраем
+local PG = nil
 do
     local t0 = tick()
-    while tick()-t0 < 15 do
-        local ok2,p = pcall(function() return LP:FindFirstChildOfClass("PlayerGui") end)
+    while tick() - t0 < 15 do
+        local ok2, p = pcall(function() return LP:FindFirstChildOfClass("PlayerGui") end)
         if ok2 and p then PG = p; break end
         task.wait(0.1)
     end
 end
-if not PG then warn("[AutoBuy] нет PlayerGui"); return end
+if not PG then warn("[AutoBuy] FATAL: нет PlayerGui за 15с"); return end
+print("[AutoBuy] PlayerGui OK")
 
+-- Чистим старые
 for _,o in ipairs(PG:GetChildren()) do
-    if o:IsA("ScreenGui") and o.Name:match("^KaisarAutoBuy") then pcall(function() o:Destroy() end) end
+    if o:IsA("ScreenGui") and o.Name == "KaisarAutoBuy" then pcall(function() o:Destroy() end) end
 end
 
--- ═════════ LOG ═════════
+-- Log
 local logLines, logLbl = {}, nil
 local function log(msg, color)
     table.insert(logLines, 1, {text=tostring(msg), color=color or C.text2})
@@ -217,34 +251,6 @@ local function log(msg, color)
     print("[AutoBuy] "..tostring(msg))
 end
 
-local function notify(text, color)
-    log(text, color)
-end
-
--- ═════════ ОПРЕДЕЛЕНИЕ МАГАЗИНА ═════════
-local function detectShopAncestor(prompt)
-    -- Ищем вверх по дереву Model с "магазинным" именем, до Workspace
-    local cur = prompt.Parent
-    local levelsUp = 0
-    local best = nil
-    while cur and cur ~= WS and levelsUp < 6 do
-        if cur:IsA("Model") or cur:IsA("Folder") then
-            if isShopString(cur.Name) then return cur end
-            if not best then best = cur end
-        end
-        cur = cur.Parent
-        levelsUp = levelsUp + 1
-    end
-    -- Fallback: 2 уровня над prompt
-    local p1 = prompt.Parent
-    local p2 = p1 and p1.Parent
-    local p3 = p2 and p2.Parent
-    if p3 and p3 ~= WS and (p3:IsA("Model") or p3:IsA("Folder")) then return p3 end
-    if p2 and p2 ~= WS and (p2:IsA("Model") or p2:IsA("Folder")) then return p2 end
-    return best or (p1 and p1.Parent)
-end
-
--- ═════════ СКАН ═════════
 local function scanAll(onProgress)
     local t0 = tick()
     S.Items = {}
@@ -256,8 +262,7 @@ local function scanAll(onProgress)
     local myBP = getBP()
     local root = getRoot()
     local myPos = root and root.Position or Vector3.zero
-
-    local byPromptId = {}
+    local seen = {}
 
     for i=1,total do
         local o = desc[i]
@@ -269,25 +274,17 @@ local function scanAll(onProgress)
             if not o.Enabled then return end
 
             local action = o.ActionText or ""
-            local objName = o.ObjectText or o.Parent and o.Parent.Name or "?"
-            local parentName = o.Parent and o.Parent.Name or "?"
+            local objName = o.ObjectText or (o.Parent and o.Parent.Name) or "?"
+            local parentName = (o.Parent and o.Parent.Name) or "?"
 
-            -- Определяем цену (если есть)
             local price = nil
             local obj = o.Parent
             if obj then
-                -- attribute
-                for _,attr in ipairs({"Price","Cost","Value","Amount"}) do
-                    local okA,v = pcall(function() return obj:GetAttribute(attr) end)
-                    if okA and v ~= nil then price = tostring(v); break end
-                end
-                -- TextLabel со словом price
+                local okAttr, v = pcall(function() return obj:GetAttribute("Price") end)
+                if okAttr and v ~= nil then price = tostring(v) end
                 if not price then
-                    for _,d in ipairs(obj:GetDescendants()) do
-                        if d:IsA("TextLabel") and isShopString(d.Name) then
-                            price = d.Text; break
-                        end
-                    end
+                    local okAttr2, v2 = pcall(function() return obj:GetAttribute("Cost") end)
+                    if okAttr2 and v2 ~= nil then price = tostring(v2) end
                 end
             end
 
@@ -296,16 +293,18 @@ local function scanAll(onProgress)
             local dist = (pos - myPos).Magnitude
             if dist > S.ScanRange then return end
 
-            local promptId = tostring(o:GetDebugId(0))
-            if byPromptId[promptId] then return end
-            byPromptId[promptId] = true
+            local posKey = makePosKey(pos)
+            local itemId = objName.."|"..posKey
+            if seen[itemId] then return end
+            seen[itemId] = true
 
             local shopAnc = detectShopAncestor(o)
             local shopName = shopAnc and shopAnc.Name or "Прочее"
-            local shopKey = shopAnc and tostring(shopAnc:GetDebugId(0)) or ("other_"..string.gsub(parentName, "%W", ""))
+            local shopPos = shopAnc and objPos(shopAnc)
+            local shopKey = shopName.."|"..makePosKey(shopPos)
 
             local item = {
-                id = promptId,
+                id = itemId,
                 name = objName,
                 action = action,
                 price = price,
@@ -335,21 +334,21 @@ local function scanAll(onProgress)
         table.sort(shop.items, function(a,b) return a.dist < b.dist end)
     end
 
-    S.ScanStats.shops = 0
-    for _ in pairs(S.Shops) do S.ScanStats.shops = S.ScanStats.shops + 1 end
+    local sc = 0
+    for _ in pairs(S.Shops) do sc = sc + 1 end
+    S.ScanStats.shops = sc
     S.ScanStats.items = #S.Items
     S.ScanStats.time = tick() - t0
     if onProgress then pcall(onProgress, total, total) end
     return #S.Items
 end
 
--- ═════════ ПОКУПКА ОДНОГО ТОВАРА ═════════
+-- Buy
 local function buyOne(item, tpBefore)
     if not item or not item.prompt then return false, "no-prompt" end
     if not item.prompt.Parent then return false, "gone" end
     if not item.prompt.Enabled then return false, "disabled" end
 
-    -- Snapshot
     local beforeBP = 0
     local bp = getBP()
     if bp then for _,c in ipairs(bp:GetChildren()) do if c:IsA("Tool") then beforeBP=beforeBP+1 end end end
@@ -358,7 +357,6 @@ local function buyOne(item, tpBefore)
     if ch then for _,c in ipairs(ch:GetChildren()) do if c:IsA("Tool") then beforeHand=beforeHand+1 end end end
     local beforeObj = item.obj and item.obj.Parent ~= nil
 
-    -- TP if needed
     if tpBefore and S.SpawnPos and item.pos then
         local dist = 99999
         local r = getRoot()
@@ -369,15 +367,11 @@ local function buyOne(item, tpBefore)
         end
     end
 
-    -- Buy attempt
-    local okBuy = false
-    -- 1) fireproximityprompt
     if API.fireproximityprompt then
-        okBuy = pcall(function() fireproximityprompt(item.prompt) end)
+        pcall(function() fireproximityprompt(item.prompt) end)
     end
     task.wait(0.15)
 
-    -- 2) If prompt has hold, do InputHoldBegin/End
     if item.prompt.Parent and item.prompt.Enabled then
         local hd = item.prompt.HoldDuration or 0
         if hd > 0.1 then
@@ -388,7 +382,6 @@ local function buyOne(item, tpBefore)
         end
     end
 
-    -- 3) Fallback VIM E
     if item.prompt.Parent and item.prompt.Enabled and VIM and vim_ok then
         pcall(function()
             VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
@@ -399,33 +392,26 @@ local function buyOne(item, tpBefore)
 
     task.wait(0.25)
 
-    -- Verify
     local afterBP = 0
     if bp then for _,c in ipairs(bp:GetChildren()) do if c:IsA("Tool") then afterBP=afterBP+1 end end end
     local afterHand = 0
     if ch then for _,c in ipairs(ch:GetChildren()) do if c:IsA("Tool") then afterHand=afterHand+1 end end end
     local afterObj = item.obj and item.obj.Parent ~= nil
 
-    local success = false
-    local reason = ""
-    if afterBP > beforeBP then success = true; reason = "backpack+"..(afterBP-beforeBP)
-    elseif afterHand > beforeHand then success = true; reason = "hand+"..(afterHand-beforeHand)
-    elseif beforeObj and not afterObj then success = true; reason = "object-removed"
-    elseif not item.prompt.Parent then success = true; reason = "prompt-gone"
-    elseif not item.prompt.Enabled then success = true; reason = "prompt-disabled"
-    else reason = "no-change"
-    end
-
-    return success, reason
+    if afterBP > beforeBP then return true, "backpack+"..(afterBP-beforeBP) end
+    if afterHand > beforeHand then return true, "hand+"..(afterHand-beforeHand) end
+    if beforeObj and not afterObj then return true, "object-removed" end
+    if not item.prompt.Parent then return true, "prompt-gone" end
+    if not item.prompt.Enabled then return true, "prompt-disabled" end
+    return false, "no-change"
 end
 
--- ═════════ АВТОБАЙ ЦИКЛ ═════════
+-- AutoBuy loop
 local function startAutoBuy()
     if S.AutoThread then pcall(task.cancel, S.AutoThread); S.AutoThread = nil end
     S.AutoBuy = true
     S.AutoThread = task.spawn(function()
         while S.AutoBuy do
-            -- собрать выбранные
             local queue = {}
             for _,item in ipairs(S.Items) do
                 if S.Selected[item.id] and item.prompt and item.prompt.Parent and item.prompt.Enabled then
@@ -434,46 +420,50 @@ local function startAutoBuy()
             end
 
             if #queue == 0 then
-                log("автобай: очередь пуста, ожидание", C.dim)
+                log("автобай: очередь пуста", C.dim)
                 task.wait(2)
+                if not S.AutoBuy then break end
                 if not S.AutoBuyLoop then
                     S.AutoBuy = false
                     log("автобай завершён (loop=off)", C.gold)
                     break
                 end
-                // rescan
-                scanAll()
-                continue
-            end
-
-            for _,item in ipairs(queue) do
-                if not S.AutoBuy then break end
-                if not item.prompt.Parent or not item.prompt.Enabled then continue end
-
-                S.TotalBuyAttempts = S.TotalBuyAttempts + 1
-                S.LastBuyName = item.name
-
-                local okB, why = buyOne(item, S.AutoBuyTP)
-                if okB then
-                    S.TotalBuySuccess = S.TotalBuySuccess + 1
-                    S.LastBuyStatus = "✓ "..why
-                    log(("✓ КУПЛЕНО: %s [%s] — %s"):format(item.name, item.shopName, why), C.green)
-                    sound(SFX.ok)
-                else
-                    S.TotalBuyFail = S.TotalBuyFail + 1
-                    S.LastBuyStatus = "✗ "..why
-                    log(("✗ провал: %s [%s] — %s"):format(item.name, item.shopName, why), C.red)
+                -- rescan через spawn чтобы не блокировать cancel
+                local scanDone = false
+                task.spawn(function()
+                    scanAll()
+                    scanDone = true
+                end)
+                local t0 = tick()
+                while not scanDone and tick() - t0 < 30 do task.wait(0.1) end
+            else
+                for _,item in ipairs(queue) do
+                    if not S.AutoBuy then break end
+                    local valid = item.prompt and item.prompt.Parent and item.prompt.Enabled
+                    if valid then
+                        S.TotalBuyAttempts = S.TotalBuyAttempts + 1
+                        S.LastBuyName = item.name
+                        local okB, why = buyOne(item, S.AutoBuyTP)
+                        if okB then
+                            S.TotalBuySuccess = S.TotalBuySuccess + 1
+                            S.LastBuyStatus = "OK "..tostring(why)
+                            log(("✓ КУПЛЕНО: %s [%s] — %s"):format(item.name, item.shopName, tostring(why)), C.green)
+                            sound(SFX.ok)
+                        else
+                            S.TotalBuyFail = S.TotalBuyFail + 1
+                            S.LastBuyStatus = "FAIL "..tostring(why)
+                            log(("✗ провал: %s [%s] — %s"):format(item.name, item.shopName, tostring(why)), C.red)
+                        end
+                        task.wait(S.AutoBuyInterval)
+                    end
                 end
-
-                task.wait(S.AutoBuyInterval)
+                if not S.AutoBuyLoop then
+                    S.AutoBuy = false
+                    log(("=== АВТОБАЙ: %d успех / %d провал ==="):format(S.TotalBuySuccess, S.TotalBuyFail), C.accent)
+                    break
+                end
+                task.wait(1)
             end
-
-            if not S.AutoBuyLoop then
-                S.AutoBuy = false
-                log(("═══ АВТОБАЙ завершён: %d успех / %d провал ═══"):format(S.TotalBuySuccess, S.TotalBuyFail), C.accent)
-                break
-            end
-            task.wait(1)
         end
         S.AutoBuy = false
         S.AutoThread = nil
@@ -483,10 +473,10 @@ end
 local function stopAutoBuy()
     S.AutoBuy = false
     if S.AutoThread then pcall(task.cancel, S.AutoThread); S.AutoThread = nil end
-    log("⏹ автобай остановлен", C.gold)
+    log("автобай остановлен", C.gold)
 end
 
--- ═════════ АНТИ-АФК ═════════
+-- Anti-AFK
 local afkActions = {
     hum_move = function()
         local h=getHum(); if not h then return false end
@@ -517,15 +507,14 @@ local afkActions = {
     end,
     hum_sit = function()
         local h=getHum(); if not h then return false end
-        local ok2 = pcall(function() h.Sit=true; task.wait(0.15); h.Sit=false end)
-        return ok2
+        return pcall(function() h.Sit=true; task.wait(0.15); h.Sit=false end)
     end,
     vu_capture = function()
-        if not VU then return false end
+        if not VU or not vu_ok then return false end
         return pcall(function() VU:CaptureController(); VU:ClickButton2(Vector2.new(0,0)) end)
     end,
     vu_keypress = function()
-        if not VU then return false end
+        if not VU or not vu_ok then return false end
         local keys={Enum.KeyCode.W,Enum.KeyCode.A,Enum.KeyCode.S,Enum.KeyCode.D}
         local k=keys[math.random(1,#keys)]
         return pcall(function() VU:CaptureController(); VU:KeyPress(k) end)
@@ -579,10 +568,7 @@ local function startAntiAFK()
         while S.AntiAFK do
             task.wait(S.AntiAFKMicro)
             if not S.AntiAFK then break end
-            -- пропустить если автобай сейчас двигает
-            if S.AutoBuy and S.AutoBuyTP then
-                -- автобай сам по себе двигает, не нужно ещё
-            else
+            if not (S.AutoBuy and S.AutoBuyTP) then
                 pcall(runAFKAction)
             end
         end
@@ -594,7 +580,7 @@ local function stopAntiAFK()
     if S.AFKThread then pcall(task.cancel, S.AFKThread); S.AFKThread = nil end
 end
 
--- ═════════ ВСПОМОГАТЕЛЬНОЕ ═════════
+-- Spawn
 local function rememberSpawn()
     local r = getRoot()
     if r then S.SpawnPos = r.Position; saveCfg(); return true end
@@ -606,50 +592,85 @@ local function autoSpawn()
     return false
 end
 
--- ═════════ UI ═════════
+-- UI
 local gui = Instance.new("ScreenGui")
-gui.Name = "KaisarAutoBuy"; gui.ResetOnSpawn = false; gui.DisplayOrder = 100
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Global; gui.Parent = PG; gui.IgnoreGuiInset = true
+gui.Name = "KaisarAutoBuy"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 100
+pcall(function() gui.ZIndexBehavior = Enum.ZIndexBehavior.Global end)
+pcall(function() gui.IgnoreGuiInset = true end)
+gui.Parent = PG
+print("[AutoBuy] ScreenGui создан")
 
--- ═════════ СТАТУС-ПЛАШКА ═════════
-local badge = mk("Frame", {
+-- Функция для inline-бейджей (переименована чтобы не коллизировать с переменной плашки)
+local function infoBadge(parent, text, color, order, height)
+    local l = mk("TextLabel", { Size = UDim2.new(1,0,0,height or 24), BackgroundColor3 = C.bgDeep,
+        BorderSizePixel = 0, Text = text, TextColor3 = color or C.cyan,
+        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center,
+        LayoutOrder = order or 0, ZIndex = 3 }, parent)
+    round(l, 7); stroke(l, color or C.cyan, 1, 0.5); pad(l, 4)
+    return l
+end
+
+-- MINI-ПАНЕЛЬ (бывший badge)
+local miniPanel = mk("Frame", {
     Size = UDim2.new(0, 260, 0, 64), Position = UDim2.new(1, -272, 0, 12),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ZIndex = 50,
 }, gui)
-round(badge, 10); stroke(badge, C.cyan, 2, 0)
-local badgeAccent = mk("Frame", { Size = UDim2.new(0,3,1,-16), Position = UDim2.new(0,6,0,8),
-    BackgroundColor3 = C.cyan, BorderSizePixel = 0, ZIndex = 51 }, badge)
-round(badgeAccent, 2)
-local badgeDot = mk("Frame", { Size = UDim2.new(0,10,0,10), Position = UDim2.new(0,16,0,10),
-    BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 52 }, badge)
-round(badgeDot, 5)
-local badgeTitle = mk("TextLabel", { Size = UDim2.new(1,-70,0,14), Position = UDim2.new(0,32,0,8),
+round(miniPanel, 10); stroke(miniPanel, C.cyan, 2, 0)
+local miniAccent = mk("Frame", { Size = UDim2.new(0,3,1,-16), Position = UDim2.new(0,6,0,8),
+    BackgroundColor3 = C.cyan, BorderSizePixel = 0, ZIndex = 51 }, miniPanel)
+round(miniAccent, 2)
+local miniDot = mk("Frame", { Size = UDim2.new(0,10,0,10), Position = UDim2.new(0,16,0,10),
+    BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 52 }, miniPanel)
+round(miniDot, 5)
+local miniTitle = mk("TextLabel", { Size = UDim2.new(1,-70,0,14), Position = UDim2.new(0,32,0,8),
     BackgroundTransparency = 1, Text = "Kaisar",
     TextColor3 = C.text, Font = Enum.Font.GothamBold, TextSize = 11,
-    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52 }, badge)
-local badgeStatus = mk("TextLabel", { Size = UDim2.new(1,-20,0,12), Position = UDim2.new(0,12,0,26),
+    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52 }, miniPanel)
+local miniStatus = mk("TextLabel", { Size = UDim2.new(1,-20,0,12), Position = UDim2.new(0,12,0,26),
     BackgroundTransparency = 1, Text = "BUY:OFF · AFK:OFF",
     TextColor3 = C.dim, Font = Enum.Font.Code, TextSize = 9,
-    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52 }, badge)
-local badgeInfo = mk("TextLabel", { Size = UDim2.new(1,-20,0,12), Position = UDim2.new(0,12,0,40),
-    BackgroundTransparency = 1, Text = "—",
+    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52 }, miniPanel)
+local miniInfo = mk("TextLabel", { Size = UDim2.new(1,-20,0,12), Position = UDim2.new(0,12,0,40),
+    BackgroundTransparency = 1, Text = "-",
     TextColor3 = C.cyan, Font = Enum.Font.Code, TextSize = 9,
-    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52 }, badge)
-local badgeOpen = mk("TextButton", { Size = UDim2.new(0,20,0,20), Position = UDim2.new(1,-26,0,8),
+    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52 }, miniPanel)
+local miniOpen = mk("TextButton", { Size = UDim2.new(0,20,0,20), Position = UDim2.new(1,-26,0,8),
     BackgroundColor3 = C.card2, BorderSizePixel = 0, Text = "□",
     TextColor3 = C.text, Font = Enum.Font.GothamBold, TextSize = 12,
-    AutoButtonColor = false, Active = true, ZIndex = 52 }, badge)
-round(badgeOpen, 4); stroke(badgeOpen, C.border, 1, 0.4)
+    AutoButtonColor = false, Active = true, ZIndex = 52 }, miniPanel)
+round(miniOpen, 4); stroke(miniOpen, C.border, 1, 0.4)
 
--- ═════════ ГЛАВНОЕ ОКНО ═════════
+-- Перетаскивание miniPanel
+do
+    local dragging, ds, sp = false, nil, nil
+    miniPanel.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true; ds = i.Position; sp = miniPanel.Position
+        end
+    end)
+    UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
+    UIS.InputChanged:Connect(function(i)
+        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = i.Position - ds
+            miniPanel.Position = UDim2.new(sp.X.Scale, sp.X.Offset+d.X, sp.Y.Scale, sp.Y.Offset+d.Y)
+        end
+    end)
+end
+
+-- Главное окно
 local WIN_W, WIN_H = 520, 720
 local win = mk("Frame", { Size = UDim2.new(0,WIN_W,0,WIN_H),
     Position = UDim2.new(0.5,-WIN_W/2,0.5,-WIN_H/2),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 1 }, gui)
 round(win, 16); stroke(win, C.border, 1, 0.2)
-mk("Frame", { Size = UDim2.new(1,24,1,24), Position = UDim2.new(0,-12,0,-12),
+
+local glow = mk("Frame", { Size = UDim2.new(1,24,1,24), Position = UDim2.new(0,-12,0,-12),
     BackgroundColor3 = C.accent, BackgroundTransparency = 0.92, BorderSizePixel = 0, ZIndex = 0 }, gui)
-round(_G.lastGlow or win, 20)
+round(glow, 20)
 
 local header = mk("Frame", { Size = UDim2.new(1,0,0,56), BackgroundColor3 = C.card, BorderSizePixel = 0, ZIndex = 2 }, win)
 round(header, 16)
@@ -672,7 +693,7 @@ local tg = Instance.new("UIGradient")
 tg.Color = ColorSequence.new({ColorSequenceKeypoint.new(0,C.text),ColorSequenceKeypoint.new(0.5,C.neon),ColorSequenceKeypoint.new(1,C.cyan)})
 tg.Parent = titleL
 local verBadge = mk("TextLabel", { Size = UDim2.new(0,40,0,14), Position = UDim2.new(0,118,0,12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v1",
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v2",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
@@ -685,15 +706,15 @@ local function mkHeaderBtn(text, x, col, cb)
     b.MouseButton1Click:Connect(function() pcall(cb) end)
     return b
 end
-local minBtn = mkHeaderBtn("−", -60, C.cyan, function()
-    if win.Visible then win.Visible = false; badge.Visible = true
-    else win.Visible = true; badge.Visible = false end
+mkHeaderBtn("−", -60, C.cyan, function()
+    if win.Visible then win.Visible = false; miniPanel.Visible = true
+    else win.Visible = true; miniPanel.Visible = false end
 end)
 mkHeaderBtn("✕", -30, C.red, function()
     saveCfg(); stopAutoBuy(); stopAntiAFK(); gui:Destroy()
 end).BackgroundColor3 = C.red
 
--- drag
+-- Drag win
 do
     local dragging, ds, sp = false, nil, nil
     header.InputBegan:Connect(function(i)
@@ -701,7 +722,9 @@ do
             dragging = true; ds = i.Position; sp = win.Position
         end
     end)
-    UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end end)
+    UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
     UIS.InputChanged:Connect(function(i)
         if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
             local d = i.Position - ds
@@ -710,7 +733,7 @@ do
     end)
 end
 
--- ═════════ ТАБЫ ═════════
+-- Tabs
 local tabBar = mk("Frame", { Size = UDim2.new(1,-20,0,38), Position = UDim2.new(0,10,0,64),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
 round(tabBar, 10); stroke(tabBar, C.border, 1, 0.4); pad(tabBar, 4)
@@ -758,7 +781,6 @@ local tabAutoBuy = addTab("autobuy", "Автобай", "🛒")
 local tabAFK = addTab("afk", "АнтиАФК", "💤")
 local tabSettings = addTab("settings", "Настройки", "⚙")
 
--- ═════════ ОБЩИЕ UI БЛОКИ ═════════
 local function section(parent, txt, icon, order, col)
     local f = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.card2,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
@@ -769,14 +791,6 @@ local function section(parent, txt, icon, order, col)
     mk("TextLabel", { Size = UDim2.new(1,-28,1,0), Position = UDim2.new(0,22,0,0),
         BackgroundTransparency = 1, Text = (icon and icon.."  " or "")..txt, TextColor3 = C.text,
         Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, f)
-end
-
-local function badge(parent, text, color, order, height)
-    local l = mk("TextLabel", { Size = UDim2.new(1,0,0,height or 24), BackgroundColor3 = C.bgDeep,
-        BorderSizePixel = 0, Text = text, TextColor3 = color or C.cyan,
-        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center,
-        LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(l, 7); stroke(l, color or C.cyan, 1, 0.5); pad(l, 4); return l
 end
 
 local function button(parent, label, color, cb, order, height)
@@ -850,13 +864,13 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
         if decimals == 0 then return tostring(math.floor(v)) else return string.format("%."..decimals.."f", v) end
     end
     local function setX(x, fire)
-        local pct = math.clamp((x-track.AbsolutePosition.X)/math.max(track.AbsoluteSize.X,1),0,1)
+        local pct = _clamp((x-track.AbsolutePosition.X)/math.max(track.AbsoluteSize.X,1),0,1)
         local val = minv + (maxv-minv)*pct
         st.Value = val; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-6,0.5,-6)
         vlbl.Text = fmt(val); if fire ~= false then pcall(cb, val) end
     end
     local function setV(v, fire)
-        v = math.clamp(v or def, minv, maxv)
+        v = _clamp(v or def, minv, maxv)
         local pct = (v-minv)/(maxv-minv)
         st.Value = v; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-6,0.5,-6)
         vlbl.Text = fmt(v); if fire ~= false then pcall(cb, v) end
@@ -869,17 +883,6 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     return st
 end
 
--- ═════════ TAB: Магазины ═════════
-local shopsOrd = 1
-section(tabShops, "Сканер", "🔍", shopsOrd, C.neon); shopsOrd = shopsOrd + 1
-
-local scanStatusBadge = badge(tabShops, "Не сканировано", C.dim, shopsOrd); shopsOrd = shopsOrd + 1
-
-local btnScanRow = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundTransparency = 1, LayoutOrder = shopsOrd, ZIndex = 3 }, tabShops)
-shopsOrd = shopsOrd + 1
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0,4), VerticalAlignment = Enum.VerticalAlignment.Center }, btnScanRow)
-
 local function mkRowBtn(parent, text, col, cb, width)
     local b = mk("TextButton", { Size = UDim2.new(width or 1/2, -2, 1, 0), BackgroundColor3 = col, BackgroundTransparency = 0.85,
         BorderSizePixel = 0, Text = text, TextColor3 = Color3.new(1,1,1),
@@ -888,32 +891,45 @@ local function mkRowBtn(parent, text, col, cb, width)
     b.MouseButton1Click:Connect(function() pcall(cb) end); return b
 end
 
+-- TAB: Магазины
+local shopsOrd = 1
+section(tabShops, "Сканер", "🔍", shopsOrd, C.neon); shopsOrd = shopsOrd + 1
+
+local scanStatusBadge = infoBadge(tabShops, "Не сканировано", C.dim, shopsOrd); shopsOrd = shopsOrd + 1
+
+local btnScanRow = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundTransparency = 1, LayoutOrder = shopsOrd, ZIndex = 3 }, tabShops)
+shopsOrd = shopsOrd + 1
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0,4), VerticalAlignment = Enum.VerticalAlignment.Center }, btnScanRow)
+
 local function doScanUI()
-    scanStatusBadge.Text = "🔍 Сканирую..."
+    scanStatusBadge.Text = "Сканирую..."
     scanStatusBadge.TextColor3 = C.cyan
     task.spawn(function()
         local n = scanAll(function(i, total)
-            if i % 2000 == 0 then
-                scanStatusBadge.Text = ("🔍 %d / %d"):format(i, total)
+            if i % 2000 == 0 and scanStatusBadge then
+                scanStatusBadge.Text = ("%d / %d"):format(i, total)
             end
         end)
         local shopsCount = 0
         for _ in pairs(S.Shops) do shopsCount = shopsCount + 1 end
-        scanStatusBadge.Text = ("✓ %d товаров в %d магазинах (%.1fs)"):format(n, shopsCount, S.ScanStats.time)
+        scanStatusBadge.Text = ("OK: %d товаров в %d магазинах (%.1fs)"):format(n, shopsCount, S.ScanStats.time)
         scanStatusBadge.TextColor3 = C.green
         log(("скан: %d товаров / %d магазинов"):format(n, shopsCount), C.green)
-        rebuildShopList()
+        if rebuildShopList then rebuildShopList() end
     end)
 end
 
-mkRowBtn(btnScanRow, "🔍 Сканировать всё", C.accent, doScanUI, 0.5)
-mkRowBtn(btnScanRow, "✓ Выбрать всё", C.green, function()
+mkRowBtn(btnScanRow, "Сканировать всё", C.accent, doScanUI, 0.5)
+mkRowBtn(btnScanRow, "Выбрать всё", C.green, function()
     for _,item in ipairs(S.Items) do S.Selected[item.id] = true end
-    saveCfg(); rebuildShopList()
+    saveCfg()
+    if rebuildShopList then rebuildShopList() end
 end, 0.25)
-mkRowBtn(btnScanRow, "✗ Снять", C.red, function()
+mkRowBtn(btnScanRow, "Снять", C.red, function()
     S.Selected = {}
-    saveCfg(); rebuildShopList()
+    saveCfg()
+    if rebuildShopList then rebuildShopList() end
 end, 0.25)
 
 section(tabShops, "Магазины и товары", "🏪", shopsOrd, C.gold); shopsOrd = shopsOrd + 1
@@ -926,12 +942,14 @@ pcall(function() shopsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0,6) }, shopsScroll)
 shopsOrd = shopsOrd + 1
 
-local function rebuildShopList()
+function rebuildShopList()
     for _,c in ipairs(shopsScroll:GetChildren()) do
         if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
     end
 
-    if not next(S.Shops) then
+    local isEmpty = true
+    for _ in pairs(S.Shops) do isEmpty = false; break end
+    if isEmpty then
         local e = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card2, BorderSizePixel = 0, ZIndex = 4 }, shopsScroll)
         round(e, 6)
         mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
@@ -941,50 +959,47 @@ local function rebuildShopList()
         return
     end
 
-    -- сортировка магазинов по имени
     local shopList = {}
     for _,s in pairs(S.Shops) do table.insert(shopList, s) end
     table.sort(shopList, function(a,b) return a.name:lower() < b.name:lower() end)
 
     for _,shop in ipairs(shopList) do
-        local isExp = S.Expanded[shop.key] ~= false  -- по умолчанию раскрыто
+        local isExp = S.Expanded[shop.key] ~= false
         S.Expanded[shop.key] = isExp
 
-        -- Card
-        local card = mk("Frame", { Size = UDim2.new(1,0,0, isExp and 40 + #shop.items*30 + 8 or 40),
+        local cardH = isExp and (44 + #shop.items*30 + 8) or 44
+        local card = mk("Frame", { Size = UDim2.new(1,0,0,cardH),
             BackgroundColor3 = C.card, BorderSizePixel = 0, ZIndex = 4 }, shopsScroll)
         round(card, 8); stroke(card, isExp and C.accent or C.border, 1, isExp and 0.3 or 0.5)
 
-        -- Header магазина
         local shopSelected = 0
         for _,it in ipairs(shop.items) do if S.Selected[it.id] then shopSelected = shopSelected + 1 end end
 
-        local headerBtn = mk("TextButton", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card2,
+        local headerBtn = mk("TextButton", { Size = UDim2.new(1,0,0,44), BackgroundColor3 = C.card2,
             BorderSizePixel = 0, Text = "", AutoButtonColor = false, Active = true, ZIndex = 5 }, card)
         round(headerBtn, 8)
 
-        local arrow = mk("TextLabel", { Size = UDim2.new(0,20,0,40), Position = UDim2.new(0,4,0,0),
-            BackgroundTransparency = 1, Text = isExp and "▾" or "▸",
+        local arrow = mk("TextLabel", { Size = UDim2.new(0,20,0,44), Position = UDim2.new(0,4,0,0),
+            BackgroundTransparency = 1, Text = isExp and "v" or ">",
             TextColor3 = C.accent, Font = Enum.Font.GothamBlack, TextSize = 14,
             TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, card)
-        local shopIcon = mk("Frame", { Size = UDim2.new(0,26,0,26), Position = UDim2.new(0,30,0,7),
+        local shopIcon = mk("Frame", { Size = UDim2.new(0,26,0,26), Position = UDim2.new(0,30,0,9),
             BackgroundColor3 = C.accent, BackgroundTransparency = 0.7, BorderSizePixel = 0, ZIndex = 6 }, card)
         round(shopIcon, 6)
-        mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "🏪",
+        mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "S",
             TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
             TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 7 }, shopIcon)
-        mk("TextLabel", { Size = UDim2.new(1,-180,0,16), Position = UDim2.new(0,66,0,6),
+        mk("TextLabel", { Size = UDim2.new(1,-180,0,16), Position = UDim2.new(0,66,0,8),
             BackgroundTransparency = 1, Text = shop.name, TextColor3 = C.text,
             Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 6 }, card)
-        mk("TextLabel", { Size = UDim2.new(1,-180,0,12), Position = UDim2.new(0,66,0,22),
+        mk("TextLabel", { Size = UDim2.new(1,-180,0,12), Position = UDim2.new(0,66,0,26),
             BackgroundTransparency = 1, Text = ("%d товаров · %d выбрано"):format(#shop.items, shopSelected),
             TextColor3 = shopSelected > 0 and C.green or C.dim,
             Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 6 }, card)
 
-        -- Select all in shop
-        local selAllBtn = mk("TextButton", { Size = UDim2.new(0,54,0,22), Position = UDim2.new(1,-60,0,9),
-            BackgroundColor3 = C.green, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "✓ Всё",
+        local selAllBtn = mk("TextButton", { Size = UDim2.new(0,54,0,22), Position = UDim2.new(1,-60,0,11),
+            BackgroundColor3 = C.green, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "Всё",
             TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
             AutoButtonColor = false, Active = true, ZIndex = 7 }, card)
         round(selAllBtn, 5); stroke(selAllBtn, C.green, 1, 0.3)
@@ -995,20 +1010,19 @@ local function rebuildShopList()
                     if not S.Selected[it.id] then allSel = false; break end
                 end
                 for _,it in ipairs(shop.items) do
-                    S.Selected[it.id] = not allSel or nil
+                    if allSel then S.Selected[it.id] = nil else S.Selected[it.id] = true end
                 end
                 saveCfg(); rebuildShopList()
             end)
         end)
 
-        -- Toggle expand
         headerBtn.MouseButton1Click:Connect(function()
             S.Expanded[shop.key] = not S.Expanded[shop.key]
             rebuildShopList()
         end)
 
         if isExp then
-            local y = 44
+            local y = 48
             for _,it in ipairs(shop.items) do
                 local row = mk("Frame", { Size = UDim2.new(1,-8,0,28), Position = UDim2.new(0,4,0,y),
                     BackgroundColor3 = S.Selected[it.id] and Color3.fromRGB(30,60,40) or C.bgDeep,
@@ -1020,7 +1034,7 @@ local function rebuildShopList()
                     BackgroundColor3 = S.Selected[it.id] and C.green or C.bg, BorderSizePixel = 0, ZIndex = 6 }, row)
                 round(cb, 4); stroke(cb, S.Selected[it.id] and C.green or C.border2, 1, 0.3)
                 if S.Selected[it.id] then
-                    mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "✓",
+                    mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "v",
                         TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 12,
                         TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 7 }, cb)
                 end
@@ -1041,10 +1055,9 @@ local function rebuildShopList()
                     TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
                     TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 6 }, row)
 
-                -- 📡 TP к товару
                 local tpBtn = mk("TextButton", { Size = UDim2.new(0,28,0,20), Position = UDim2.new(1,-32,0.5,-10),
-                    BackgroundColor3 = C.cyan, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "📡",
-                    TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 11,
+                    BackgroundColor3 = C.cyan, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "TP",
+                    TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
                     AutoButtonColor = false, Active = true, ZIndex = 7 }, row)
                 round(tpBtn, 4); stroke(tpBtn, C.cyan, 1, 0.3)
                 tpBtn.MouseButton1Click:Connect(function()
@@ -1053,22 +1066,24 @@ local function rebuildShopList()
                     end)
                 end)
 
-                -- Click для checkbox
                 local clickArea = mk("TextButton", { Size = UDim2.new(1,-85,1,0), Position = UDim2.new(0,0,0,0),
                     BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 5 }, row)
                 clickArea.MouseButton1Click:Connect(function()
                     pcall(function()
-                        S.Selected[it.id] = (not S.Selected[it.id]) or nil
+                        local nowSel = not (S.Selected[it.id] == true)
+                        S.Selected[it.id] = nowSel and true or nil
                         saveCfg()
-                        cb.BackgroundColor3 = S.Selected[it.id] and C.green or C.bg
-                        row.BackgroundColor3 = S.Selected[it.id] and Color3.fromRGB(30,60,40) or C.bgDeep
-                        rowStroke.Color = S.Selected[it.id] and C.green or C.border
+                        cb.BackgroundColor3 = nowSel and C.green or C.bg
+                        row.BackgroundColor3 = nowSel and Color3.fromRGB(30,60,40) or C.bgDeep
+                        rowStroke.Color = nowSel and C.green or C.border
                         local lbl = cb:FindFirstChildWhichIsA("TextLabel")
-                        if S.Selected[it.id] and not lbl then
-                            mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "✓",
+                        if nowSel and not lbl then
+                            mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "v",
                                 TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 12,
                                 TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 7 }, cb)
-                        elseif not S.Selected[it.id] and lbl then lbl:Destroy() end
+                        elseif not nowSel and lbl then
+                            lbl:Destroy()
+                        end
                     end)
                 end)
 
@@ -1078,39 +1093,39 @@ local function rebuildShopList()
     end
 end
 
--- ═════════ TAB: Автобай ═════════
+-- TAB: Автобай
 local abOrd = 1
 section(tabAutoBuy, "Автобай", "🛒", abOrd, C.green); abOrd = abOrd + 1
 
-local abStatusBadge = badge(tabAutoBuy, "OFF · ждёт запуска", C.dim, abOrd); abOrd = abOrd + 1
-
-local abStatBadge = badge(tabAutoBuy, "Куплено: 0 · Провал: 0 · Попыток: 0", C.text2, abOrd, 22); abOrd = abOrd + 1
-
-local abLastBadge = badge(tabAutoBuy, "—", C.dim, abOrd, 22); abOrd = abOrd + 1
+local abStatusBadge = infoBadge(tabAutoBuy, "OFF", C.dim, abOrd); abOrd = abOrd + 1
+local abStatBadge = infoBadge(tabAutoBuy, "Куплено: 0 · Провал: 0 · Попыток: 0", C.text2, abOrd, 22); abOrd = abOrd + 1
+local abLastBadge = infoBadge(tabAutoBuy, "-", C.dim, abOrd, 22); abOrd = abOrd + 1
 
 local abBtnRow = mk("Frame", { Size = UDim2.new(1,0,0,50), BackgroundTransparency = 1, LayoutOrder = abOrd, ZIndex = 3 }, tabAutoBuy)
 abOrd = abOrd + 1
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
     Padding = UDim.new(0,5), VerticalAlignment = Enum.VerticalAlignment.Center }, abBtnRow)
 
-mkRowBtn(abBtnRow, "▶ СТАРТ АВТОБАЙ", C.green, function()
-    if not next(S.Selected) then
-        notify("Ничего не выбрано — иди в Магазины", C.gold); return
+mkRowBtn(abBtnRow, "СТАРТ АВТОБАЙ", C.green, function()
+    local hasSelected = false
+    for _ in pairs(S.Selected) do hasSelected = true; break end
+    if not hasSelected then
+        log("ничего не выбрано — иди в Магазины", C.gold); return
     end
     if not S.SpawnPos then
         if not autoSpawn() then
-            notify("Спавн не задан — жми 📍", C.gold); return
+            log("спавн не задан — жми Запомнить", C.gold); return
         end
     end
     startAutoBuy()
-    abStatusBadge.Text = "🟢 ON · работает"
+    abStatusBadge.Text = "ON · работает"
     abStatusBadge.TextColor3 = C.green
     local s = abStatusBadge:FindFirstChildOfClass("UIStroke"); if s then s.Color = C.green end
 end, 0.5)
 
-mkRowBtn(abBtnRow, "⏹ СТОП", C.red, function()
+mkRowBtn(abBtnRow, "СТОП", C.red, function()
     stopAutoBuy()
-    abStatusBadge.Text = "⏸ OFF · остановлен"
+    abStatusBadge.Text = "OFF · остановлен"
     abStatusBadge.TextColor3 = C.dim
     local s = abStatusBadge:FindFirstChildOfClass("UIStroke"); if s then s.Color = C.dim end
 end, 0.5)
@@ -1129,24 +1144,24 @@ toggle(tabAutoBuy, "TP перед покупкой", S.AutoBuyTP, function(on)
     S.AutoBuyTP = on; saveCfg()
 end, abOrd); abOrd = abOrd + 1
 
-button(tabAutoBuy, "🧹 Сбросить статистику", C.red, function()
+button(tabAutoBuy, "Сбросить статистику", C.red, function()
     S.TotalBuyAttempts = 0; S.TotalBuySuccess = 0; S.TotalBuyFail = 0
-    S.LastBuyName = "—"; S.LastBuyStatus = "—"
+    S.LastBuyName = "-"; S.LastBuyStatus = ""
     abStatBadge.Text = "Куплено: 0 · Провал: 0 · Попыток: 0"
-    abLastBadge.Text = "—"
-    notify("статистика сброшена", C.red)
+    abLastBadge.Text = "-"
+    log("статистика сброшена", C.red)
 end, abOrd); abOrd = abOrd + 1
 
 section(tabAutoBuy, "Спавн", "🏠", abOrd, C.accent); abOrd = abOrd + 1
 
-local spawnBadge = badge(tabAutoBuy, "📍 не задан", C.dim, abOrd, 22); abOrd = abOrd + 1
+local spawnBadge = infoBadge(tabAutoBuy, "не задан", C.dim, abOrd, 22); abOrd = abOrd + 1
 local function updateSpawnBadge()
     if S.SpawnPos then
-        spawnBadge.Text = ("📍 %.0f, %.0f, %.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z)
+        spawnBadge.Text = ("SPAWN %.0f,%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z)
         spawnBadge.TextColor3 = C.green
         local s = spawnBadge:FindFirstChildOfClass("UIStroke"); if s then s.Color = C.green end
     else
-        spawnBadge.Text = "📍 не задан — нажми Запомнить"
+        spawnBadge.Text = "не задан — нажми Запомнить"
         spawnBadge.TextColor3 = C.dim
     end
 end
@@ -1156,71 +1171,64 @@ local spawnRow = mk("Frame", { Size = UDim2.new(1,0,0,34), BackgroundTransparenc
 abOrd = abOrd + 1
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
     Padding = UDim.new(0,4), VerticalAlignment = Enum.VerticalAlignment.Center }, spawnRow)
-mkRowBtn(spawnRow, "📍 Запомнить", C.accent2, function()
-    if rememberSpawn() then updateSpawnBadge(); notify("спавн сохранён", C.green) end
+mkRowBtn(spawnRow, "Запомнить", C.accent2, function()
+    if rememberSpawn() then updateSpawnBadge(); log("спавн сохранён", C.green) end
 end, 1/3)
-mkRowBtn(spawnRow, "🎯 Найти", C.accent, function()
-    if autoSpawn() then updateSpawnBadge(); notify("SpawnLocation найден", C.green) end
+mkRowBtn(spawnRow, "Найти", C.accent, function()
+    if autoSpawn() then updateSpawnBadge(); log("SpawnLocation найден", C.green) end
 end, 1/3)
-mkRowBtn(spawnRow, "↩ На спавн", C.cyan, function()
+mkRowBtn(spawnRow, "На спавн", C.cyan, function()
     if not S.SpawnPos then autoSpawn() end
-    if S.SpawnPos then
-        local r = getRoot()
-        if r then
-            pcall(function()
-                LP.Character:PivotTo(CFrame.new(S.SpawnPos + Vector3.new(0,3,0)))
-            end)
-            notify("TP на спавн", C.cyan)
-        end
+    if S.SpawnPos and LP.Character then
+        pcall(function() LP.Character:PivotTo(CFrame.new(S.SpawnPos + Vector3.new(0,3,0))) end)
+        log("TP на спавн", C.cyan)
     end
 end, 1/3)
 
 section(tabAutoBuy, "Лог покупок", "📜", abOrd, C.gold); abOrd = abOrd + 1
 logLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,150), BackgroundColor3 = C.bgDeep,
-    BorderSizePixel = 0, Text = "Жду...", TextColor3 = C.text, Font = Enum.Font.Code, TextSize = 10,
+    BorderSizePixel = 0, Text = "...", TextColor3 = C.text, Font = Enum.Font.Code, TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
     TextWrapped = true, RichText = true, LayoutOrder = abOrd, ZIndex = 3 }, tabAutoBuy)
 round(logLbl, 8); stroke(logLbl, C.border, 1, 0.5); pad(logLbl, 6)
 abOrd = abOrd + 1
 
--- ═════════ TAB: АнтиАФК ═════════
+-- TAB: АнтиАФК
 local afkOrd = 1
 section(tabAFK, "АнтиАФК", "💤", afkOrd, C.green); afkOrd = afkOrd + 1
 
-local afkStatusBadge = badge(tabAFK, "OFF", C.dim, afkOrd); afkOrd = afkOrd + 1
+local afkStatusBadge = infoBadge(tabAFK, "OFF", C.dim, afkOrd); afkOrd = afkOrd + 1
 
-local afkDiagBadge = badge(tabAFK, "", C.dim, afkOrd, 22); afkOrd = afkOrd + 1
-do
-    afkDiagBadge.Text = ("VU: %s · VIM: %s"):format(vu_ok and "✓" or "✗", vim_ok and "✓" or "✗")
-    afkDiagBadge.TextColor3 = (vu_ok or vim_ok) and C.cyan or C.orange
-end
+local afkDiagBadge = infoBadge(tabAFK,
+    ("VU: %s · VIM: %s"):format(vu_ok and "OK" or "no", vim_ok and "OK" or "no"),
+    (vu_ok or vim_ok) and C.cyan or C.orange, afkOrd, 22); afkOrd = afkOrd + 1
 
-local afkStatsBadge = badge(tabAFK, "Действий: 0 · —", C.text2, afkOrd, 22); afkOrd = afkOrd + 1
+local afkStatsBadge = infoBadge(tabAFK, "Действий: 0", C.text2, afkOrd, 22); afkOrd = afkOrd + 1
 
 local afkBtnRow = mk("Frame", { Size = UDim2.new(1,0,0,50), BackgroundTransparency = 1, LayoutOrder = afkOrd, ZIndex = 3 }, tabAFK)
 afkOrd = afkOrd + 1
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
     Padding = UDim.new(0,5), VerticalAlignment = Enum.VerticalAlignment.Center }, afkBtnRow)
 
-mkRowBtn(afkBtnRow, "▶ Старт", C.green, function()
+mkRowBtn(afkBtnRow, "Старт", C.green, function()
     startAntiAFK()
-    afkStatusBadge.Text = "🟢 ON"
+    afkStatusBadge.Text = "ON"
     afkStatusBadge.TextColor3 = C.green
     local s = afkStatusBadge:FindFirstChildOfClass("UIStroke"); if s then s.Color = C.green end
-    notify("анти-афк включён", C.green)
+    log("анти-афк включён", C.green)
 end, 0.33)
 
-mkRowBtn(afkBtnRow, "⏸ Стоп", C.red, function()
+mkRowBtn(afkBtnRow, "Стоп", C.red, function()
     stopAntiAFK()
     afkStatusBadge.Text = "OFF"
     afkStatusBadge.TextColor3 = C.dim
     local s = afkStatusBadge:FindFirstChildOfClass("UIStroke"); if s then s.Color = C.dim end
-    notify("анти-афк выключен", C.gold)
+    log("анти-афк выключен", C.gold)
 end, 0.33)
 
-mkRowBtn(afkBtnRow, "⚡ Триггер", C.cyan, function()
+mkRowBtn(afkBtnRow, "Триггер", C.cyan, function()
     runAFKAction()
-    notify("выполнено действие", C.cyan)
+    log("выполнено действие", C.cyan)
 end, 0.33)
 
 section(tabAFK, "Настройки", "⚙", afkOrd, C.cyan); afkOrd = afkOrd + 1
@@ -1228,7 +1236,7 @@ slider(tabAFK, "Интервал (сек)", 3, 60, S.AntiAFKMicro, function(v)
     S.AntiAFKMicro = math.floor(v); saveCfg()
 end, afkOrd); afkOrd = afkOrd + 1
 
--- ═════════ TAB: Настройки ═════════
+-- TAB: Настройки
 local setOrd = 1
 section(tabSettings, "Сканер", "🔍", setOrd, C.neon); setOrd = setOrd + 1
 
@@ -1236,123 +1244,105 @@ slider(tabSettings, "Радиус скана (студ)", 5000, 1e9, S.ScanRange
     S.ScanRange = math.floor(v); saveCfg()
 end, setOrd); setOrd = setOrd + 1
 
-section(tabSettings, "Отладка", "🐛", setOrd, C.orange); setOrd = setOrd + 1
+section(tabSettings, "Отладка", "?", setOrd, C.orange); setOrd = setOrd + 1
 toggle(tabSettings, "Логи в консоль", S.Verbose, function(on) S.Verbose = on; saveCfg() end, setOrd); setOrd = setOrd + 1
 
-section(tabSettings, "Инфо", "ℹ", setOrd, C.dim); setOrd = setOrd + 1
+section(tabSettings, "Инфо", "i", setOrd, C.dim); setOrd = setOrd + 1
 local execName = "?"
 do
     local ok2, n = pcall(function() return identifyexecutor and identifyexecutor() or "?" end)
     if ok2 then execName = tostring(n) end
 end
-badge(tabSettings, ("Executor: "..execName):sub(1, 46), C.dim, setOrd, 22); setOrd = setOrd + 1
-badge(tabSettings, ("API: FP=%s FD=%s FT=%s"):format(
-    API.fireproximityprompt and "✓" or "✗",
-    API.fireclickdetector and "✓" or "✗",
-    API.firetouchinterest and "✓" or "✗"
+infoBadge(tabSettings, ("Executor: "..execName):sub(1, 46), C.dim, setOrd, 22); setOrd = setOrd + 1
+infoBadge(tabSettings, ("API: FP=%s FD=%s FT=%s"):format(
+    API.fireproximityprompt and "OK" or "no",
+    API.fireclickdetector and "OK" or "no",
+    API.firetouchinterest and "OK" or "no"
 ), C.dim, setOrd, 22); setOrd = setOrd + 1
 
-button(tabSettings, "🗑 Очистить сохранение", C.red, function()
+button(tabSettings, "Очистить сохранение", C.red, function()
     pcall(function() if delfile then delfile("kaisar_autobuy.json") end end)
     S.Selected = {}
-    notify("сохранение очищено", C.red)
+    log("сохранение очищено", C.red)
 end, setOrd); setOrd = setOrd + 1
 
--- ═════════ ПЕРЕТАСКИВАНИЕ БЕЙДЖА ═════════
-do
-    local dragging, ds, sp = false, nil, nil
-    badge.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 then
-            dragging = true; ds = i.Position; sp = badge.Position
-        end
-    end)
-    UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end end)
-    UIS.InputChanged:Connect(function(i)
-        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
-            local d = i.Position - ds
-            badge.Position = UDim2.new(sp.X.Scale, sp.X.Offset+d.X, sp.Y.Scale, sp.Y.Offset+d.Y)
-        end
-    end)
-end
-
-badgeOpen.MouseButton1Click:Connect(function()
-    win.Visible = true; badge.Visible = false
+-- Кнопка открыть из mini
+miniOpen.MouseButton1Click:Connect(function()
+    win.Visible = true; miniPanel.Visible = false
 end)
 
--- Начальное состояние — окно показано, бейдж скрыт
-badge.Visible = false
+miniPanel.Visible = false
 
--- ═════════ ОБНОВЛЕНИЕ СТАТУСОВ ═════════
+-- Обновление статусов
 task.spawn(function()
     while gui and gui.Parent do
         task.wait(0.2)
         pcall(function()
-            -- badge
             local abOn = S.AutoBuy
             local afkOn = S.AntiAFK
-            badgeStatus.Text = ("BUY:%s · AFK:%s"):format(abOn and "ON" or "OFF", afkOn and "ON" or "OFF")
-            badgeStatus.TextColor3 = (abOn or afkOn) and C.green or C.dim
-            badgeDot.BackgroundColor3 = (abOn or afkOn) and C.green or C.red
-            badgeTitle.TextColor3 = (abOn or afkOn) and C.text or C.dim
+            miniStatus.Text = ("BUY:%s · AFK:%s"):format(abOn and "ON" or "OFF", afkOn and "ON" or "OFF")
+            miniStatus.TextColor3 = (abOn or afkOn) and C.green or C.dim
+            miniDot.BackgroundColor3 = (abOn or afkOn) and C.green or C.red
             if abOn then
-                badgeInfo.Text = ("🛒 %d ✓ / %d ✗ · %s"):format(S.TotalBuySuccess, S.TotalBuyFail, S.LastBuyName)
+                miniInfo.Text = ("BUY %d OK / %d FAIL · %s"):format(S.TotalBuySuccess, S.TotalBuyFail, S.LastBuyName)
             elseif afkOn then
-                badgeInfo.Text = ("💤 %d действ · %s"):format(S.AFKStats.actions, S.AFKStats.lastAction)
+                miniInfo.Text = ("AFK %d actions · %s"):format(S.AFKStats.actions, S.AFKStats.lastAction)
             else
-                badgeInfo.Text = "—"
+                miniInfo.Text = "-"
             end
 
-            -- autobuy status
             if abOn then
-                abStatusBadge.Text = ("🟢 ON · очередь: попыток %d"):format(S.TotalBuyAttempts)
+                abStatusBadge.Text = ("ON · %d попыток"):format(S.TotalBuyAttempts)
                 abStatusBadge.TextColor3 = C.green
             else
-                abStatusBadge.Text = "⏸ OFF"
+                abStatusBadge.Text = "OFF"
                 abStatusBadge.TextColor3 = C.dim
             end
-            abStatBadge.Text = ("Куплено: %d · Провал: %d · Попыток: %d"):format(S.TotalBuySuccess, S.TotalBuyFail, S.TotalBuyAttempts)
-            abLastBadge.Text = S.LastBuyName ~= "—" and ("%s [%s]"):format(S.LastBuyName, S.LastBuyStatus) or "—"
+            abStatBadge.Text = ("OK: %d · FAIL: %d · Попыток: %d"):format(S.TotalBuySuccess, S.TotalBuyFail, S.TotalBuyAttempts)
+            if S.LastBuyName ~= "-" then
+                abLastBadge.Text = ("%s [%s]"):format(S.LastBuyName, S.LastBuyStatus)
+            else
+                abLastBadge.Text = "-"
+            end
 
-            -- afk
             if afkOn then
-                afkStatusBadge.Text = "🟢 ON · "..S.AFKStats.lastAction
+                afkStatusBadge.Text = ("ON · "..tostring(S.AFKStats.lastAction))
                 afkStatusBadge.TextColor3 = C.green
             else
                 afkStatusBadge.Text = "OFF"
                 afkStatusBadge.TextColor3 = C.dim
             end
-            afkStatsBadge.Text = ("Действий: %d · %s"):format(S.AFKStats.actions, S.AFKStats.lastAction)
+            afkStatsBadge.Text = ("Действий: %d · %s"):format(S.AFKStats.actions, tostring(S.AFKStats.lastAction))
         end)
     end
 end)
 
--- ═════════ СТАРТ ═════════
+-- Старт
 switchTab("shops")
+print("[AutoBuy] UI готов")
 
 task.spawn(function()
     task.wait(0.3)
-    -- автоспавн
     if not S.SpawnPos then
         if autoSpawn() then
             updateSpawnBadge()
             log(("спавн: %.0f,%.0f,%.0f"):format(S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z), C.green)
         else
-            log("SpawnLocation не найден — жми 📍", C.gold)
+            log("SpawnLocation не найден — жми Запомнить", C.gold)
         end
     else
         updateSpawnBadge()
     end
 
-    -- авто-скан
     log("начинаю скан workspace...", C.cyan)
     local n = scanAll(function(i, total)
         if i % 2000 == 0 and scanStatusBadge then
-            scanStatusBadge.Text = ("🔍 %d / %d"):format(i, total)
+            scanStatusBadge.Text = ("%d / %d"):format(i, total)
         end
     end)
     local shopsCount = 0
     for _ in pairs(S.Shops) do shopsCount = shopsCount + 1 end
-    scanStatusBadge.Text = ("✓ %d товаров в %d магазинах"):format(n, shopsCount)
+    scanStatusBadge.Text = ("OK: %d товаров / %d магазинов"):format(n, shopsCount)
     scanStatusBadge.TextColor3 = C.green
     log(("скан: %d товаров / %d магазинов (%.1fs)"):format(n, shopsCount, S.ScanStats.time), C.green)
     rebuildShopList()
@@ -1363,9 +1353,13 @@ task.spawn(function()
     end
 end)
 
-notify("Kaisar AutoBuy готов · сканирую workspace...", C.green)
+log("Kaisar AutoBuy готов", C.green)
 
 end)
 
-if ok then print("[Kaisar AutoBuy+AntiAFK] ✓ OK")
-else warn("[Kaisar AutoBuy+AntiAFK] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then
+    print("[Kaisar AutoBuy+AntiAFK v2] OK")
+else
+    warn("[Kaisar AutoBuy+AntiAFK v2] FATAL: " .. tostring(err))
+    if debug and debug.traceback then warn(debug.traceback()) end
+end
