@@ -1,0 +1,463 @@
+-- Luau, Roblox executor, client-side
+-- Kaisar AntiAFK Pro — рандомизация, обфускация паттернов, UI
+
+print("[Kaisar AntiAFK Pro] BOOT")
+local ok, err = pcall(function()
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenSvc = game:GetService("TweenService")
+local LP = Players.LocalPlayer
+
+local VU = nil; do local o,s = pcall(function() return game:GetService("VirtualUser") end); if o and s then VU = s end end
+local vu_ok = false
+if VU then vu_ok = pcall(function() VU:CaptureController() end) end
+
+-- ═════════ НАСТРОЙКИ ═════════
+local CFG = {
+    MicroMin = 6,           -- мин сек между действиями
+    MicroMax = 14,          -- макс сек
+    Jitter = 0.5,           -- +- 0.5с на выполнение
+    EnableMove = true,
+    EnableJump = true,
+    EnableVU = true,
+    EnableCamRotate = true,
+    EnableSmallWalk = true, -- микро-шаг
+    Verbose = true,
+}
+
+-- ═════════ СОСТОЯНИЕ ═════════
+local S = {
+    running = true,
+    startTime = tick(),
+    actions = 0,
+    lastAction = "-",
+    lastActionAt = 0,
+    nextActionAt = 0,
+    antiDetect = {
+        vimMissing = false,
+        vuMissing = false,
+    },
+}
+
+local function log(msg)
+    print("[AntiAFK] "..tostring(msg))
+end
+
+local function getHum() local c = LP.Character; return c and c:FindFirstChildOfClass("Humanoid") end
+local function getRoot() local c = LP.Character; return c and c:FindFirstChild("HumanoidRootPart") end
+local function randRange(a, b) return a + math.random() * (b - a) end
+local function randInt(a, b) return math.random(a, b) end
+
+-- ═════════ ДЕЙСТВИЯ С РАНДОМОМ ═════════
+local actions = {}
+
+-- 1. Микро-движение (Move) — не ровное, рандомное направление
+actions.move = function()
+    local h = getHum(); if not h then return false end
+    local angle = math.random() * math.pi * 2
+    local dist = randRange(2, 6)
+    local dir = Vector3.new(math.cos(angle), 0, math.sin(angle)) * dist
+    local ok2 = pcall(function() h:Move(dir, false) end)
+    task.wait(randRange(0.08, 0.2))
+    pcall(function() h:Move(Vector3.zero, false) end)
+    return ok2
+end
+
+-- 2. Микро-шаг (WalkSpeed импульс) — незаметно для anti-cheat
+actions.smallwalk = function()
+    local h = getHum(); if not h then return false end
+    local orig = h.WalkSpeed
+    if orig < 1 then orig = 16 end
+    local delta = randRange(0.3, 1.2)
+    local ok2 = pcall(function() h.WalkSpeed = orig + delta end)
+    task.wait(randRange(0.05, 0.15))
+    pcall(function() h.WalkSpeed = orig end)
+    return ok2
+end
+
+-- 3. Прыжок — только если не в воздухе
+actions.jump = function()
+    local h = getHum(); if not h then return false end
+    if h.FloorMaterial == Enum.Material.Air then return false end
+    return pcall(function()
+        h.Jump = true
+        task.wait(randRange(0.05, 0.12))
+        h:ChangeState(Enum.HumanoidStateType.Jumping)
+    end)
+end
+
+-- 4. Поворот камеры — плавный, рандомный
+actions.camerarotate = function()
+    local cam = workspace.CurrentCamera; if not cam then return false end
+    local angle = randRange(-25, 25)
+    local duration = randRange(0.3, 0.8)
+    return pcall(function()
+        local orig = cam.CFrame
+        cam.CFrame = orig * CFrame.Angles(0, math.rad(angle), 0)
+        task.wait(duration)
+        cam.CFrame = orig
+    end)
+end
+
+-- 5. VU CaptureController (главный для стандартного AFK)
+actions.vu = function()
+    if not VU or not vu_ok then return false end
+    return pcall(function()
+        VU:CaptureController()
+        -- Рандомная кнопка
+        local btn = randInt(1, 2)
+        local pos = Vector2.new(randInt(0, 1000), randInt(0, 800))
+        if btn == 1 then VU:ClickButton1(pos) else VU:ClickButton2(pos) end
+    end)
+end
+
+-- 6. VU KeyPress (клавиша движения)
+actions.vukeys = function()
+    if not VU or not vu_ok then return false end
+    local keys = {Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D}
+    local k = keys[randInt(1, #keys)]
+    return pcall(function()
+        VU:CaptureController()
+        VU:KeyPress(k)
+    end)
+end
+
+-- 7. Idle-поведение: просто ждать (иногда ничего не делать — это ОК)
+actions.idle = function()
+    task.wait(randRange(0.1, 0.5))
+    return true
+end
+
+-- ═════════ ОЧЕРЕДЬ (рандомизируется) ═════════
+local function buildQueue()
+    local q = {}
+    if CFG.EnableMove then
+        table.insert(q, "move")
+        table.insert(q, "move")
+    end
+    if CFG.EnableSmallWalk then table.insert(q, "smallwalk") end
+    if CFG.EnableJump then table.insert(q, "jump") end
+    if CFG.EnableCamRotate then table.insert(q, "camerarotate") end
+    if CFG.EnableVU then
+        table.insert(q, "vu")
+        table.insert(q, "vukeys")
+    end
+    table.insert(q, "idle")
+    -- Перемешать
+    for i = #q, 2, -1 do
+        local j = randInt(1, i)
+        q[i], q[j] = q[j], q[i]
+    end
+    return q
+end
+
+local currentQueue = buildQueue()
+local queueIdx = 1
+
+local function pickNextAction()
+    if queueIdx > #currentQueue then
+        currentQueue = buildQueue()
+        queueIdx = 1
+    end
+    local name = currentQueue[queueIdx]
+    queueIdx = queueIdx + 1
+    return name
+end
+
+local function runNextAction()
+    local name = pickNextAction()
+    local fn = actions[name]
+    if not fn then return end
+    local ok2 = fn()
+    S.actions = S.actions + 1
+    S.lastAction = name
+    S.lastActionAt = tick()
+    if CFG.Verbose then
+        log(("%s %s (#%d)"):format(ok2 and "OK" or "NO", name, S.actions))
+    end
+end
+
+-- ═════════ ГЛАВНЫЙ ЦИКЛ С РАНДОМОМ ═════════
+local loopThread = task.spawn(function()
+    while S.running do
+        local delay = randRange(CFG.MicroMin, CFG.MicroMax)
+        S.nextActionAt = tick() + delay
+        -- Разбить ожидание на куски для отзывчивости на toggle
+        local elapsed = 0
+        while elapsed < delay and S.running do
+            local step = math.min(randRange(0.1, 0.4), delay - elapsed)
+            task.wait(step)
+            elapsed = elapsed + step
+        end
+        if not S.running then break end
+        pcall(runNextAction)
+    end
+end)
+
+-- ═════════ CHARACTER RESPAWN ═════════
+LP.CharacterAdded:Connect(function()
+    task.wait(randRange(0.4, 1.0))  -- рандомная задержка после респавна
+    if CFG.Verbose then log("character respawn") end
+end)
+
+-- ═════════ UI ═════════
+local C = {
+    bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
+    card2=Color3.fromRGB(28,28,40),
+    accent=Color3.fromRGB(168,85,247), accent2=Color3.fromRGB(99,102,241),
+    cyan=Color3.fromRGB(34,211,238), green=Color3.fromRGB(34,197,94), red=Color3.fromRGB(239,68,68),
+    gold=Color3.fromRGB(250,204,21), text=Color3.fromRGB(240,240,248), text2=Color3.fromRGB(180,180,200),
+    dim=Color3.fromRGB(120,120,140), border=Color3.fromRGB(48,48,68),
+}
+
+local function mk(cls, props, parent)
+    local o = Instance.new(cls)
+    for k, v in pairs(props) do pcall(function() o[k] = v end) end
+    o.Parent = parent
+    return o
+end
+local function round(o, r) local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r or 8); c.Parent = o; return c end
+local function stroke(o, col, th, tr)
+    local s = Instance.new("UIStroke"); s.Color = col or C.border; s.Thickness = th or 1
+    s.Transparency = tr or 0; s.Parent = o; return s
+end
+local function pad(o, p)
+    local pd = Instance.new("UIPadding")
+    pd.PaddingLeft = UDim.new(0, p); pd.PaddingRight = UDim.new(0, p)
+    pd.PaddingTop = UDim.new(0, p); pd.PaddingBottom = UDim.new(0, p); pd.Parent = o
+end
+local function tween(o, ti, props) local t = TweenSvc:Create(o, ti, props); t:Play(); return t end
+
+local PG = LP:FindFirstChildOfClass("PlayerGui")
+if not PG then
+    local t0 = tick()
+    while tick() - t0 < 10 and not PG do
+        task.wait(0.1)
+        PG = LP:FindFirstChildOfClass("PlayerGui")
+    end
+end
+if not PG then warn("[AntiAFK] нет PlayerGui"); return end
+
+for _, o in ipairs(PG:GetChildren()) do
+    if o:IsA("ScreenGui") and string.find(o.Name, "KaisarAntiAFK", 1, true) then
+        pcall(function() o:Destroy() end)
+    end
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "KaisarAntiAFKPro"; gui.ResetOnSpawn = false; gui.DisplayOrder = 200
+pcall(function() gui.ZIndexBehavior = Enum.ZIndexBehavior.Global end)
+pcall(function() gui.IgnoreGuiInset = true end)
+gui.Parent = PG
+
+-- Малый бейдж (240x72, правый верхний угол)
+local W, H = 240, 72
+local badge = mk("Frame", {
+    Size = UDim2.new(0, W, 0, H),
+    Position = UDim2.new(1, -W - 12, 0, 12),
+    BackgroundColor3 = C.bg, BorderSizePixel = 0,
+    Active = true, ZIndex = 50,
+}, gui)
+round(badge, 10); stroke(badge, C.green, 2, 0)
+
+-- Акцентная полоска слева
+local accentBar = mk("Frame", {
+    Size = UDim2.new(0, 3, 1, -16), Position = UDim2.new(0, 6, 0, 8),
+    BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 51,
+}, badge)
+round(accentBar, 2)
+
+-- Пульсирующая точка
+local dot = mk("Frame", {
+    Size = UDim2.new(0, 12, 0, 12), Position = UDim2.new(0, 16, 0, 12),
+    BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 52,
+}, badge)
+round(dot, 6)
+local dotStroke = stroke(dot, C.green, 1, 0.3)
+
+-- Заголовок
+local title = mk("TextLabel", {
+    Size = UDim2.new(1, -80, 0, 16), Position = UDim2.new(0, 36, 0, 10),
+    BackgroundTransparency = 1, Text = "AntiAFK Pro · ON",
+    TextColor3 = C.green, Font = Enum.Font.GothamBold, TextSize = 12,
+    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52,
+}, badge)
+
+-- Строка статуса
+local sub = mk("TextLabel", {
+    Size = UDim2.new(1, -20, 0, 14), Position = UDim2.new(0, 12, 0, 30),
+    BackgroundTransparency = 1, Text = "next in ...",
+    TextColor3 = C.cyan, Font = Enum.Font.Code, TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52,
+}, badge)
+
+-- Строка инфо
+local info = mk("TextLabel", {
+    Size = UDim2.new(1, -20, 0, 14), Position = UDim2.new(0, 12, 0, 48),
+    BackgroundTransparency = 1, Text = "0 actions · 0:00",
+    TextColor3 = C.text2, Font = Enum.Font.Code, TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 52,
+}, badge)
+
+-- Кнопка свернуть/развернуть (по клику на бейдж)
+local toggleBtn = mk("TextButton", {
+    Size = UDim2.new(1, -30, 1, 0), Position = UDim2.new(0, 0, 0, 0),
+    BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 51,
+}, badge)
+
+-- Кнопка закрыть
+local closeBtn = mk("TextButton", {
+    Size = UDim2.new(0, 20, 0, 20), Position = UDim2.new(1, -24, 0, 6),
+    BackgroundColor3 = C.card2, BorderSizePixel = 0, Text = "×",
+    TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 14,
+    AutoButtonColor = false, Active = true, ZIndex = 53,
+}, badge)
+round(closeBtn, 4); stroke(closeBtn, C.border, 1, 0.4)
+
+-- ═════════ ОБНОВЛЕНИЕ UI ═════════
+local function fmtTime(s)
+    s = math.floor(s)
+    return string.format("%d:%02d", math.floor(s/60), s%60)
+end
+
+local function updateUI()
+    pcall(function()
+        if not badge or not badge.Parent then return end
+        local uptime = tick() - S.startTime
+        local statusColor = S.running and C.green or C.red
+        local statusText = S.running and "AntiAFK Pro · ON" or "AntiAFK Pro · PAUSED"
+
+        title.Text = statusText
+        title.TextColor3 = statusColor
+        dot.BackgroundColor3 = statusColor
+        pcall(function() dotStroke.Color = statusColor end)
+        accentBar.BackgroundColor3 = statusColor
+
+        if S.running then
+            local remain = math.max(0, S.nextActionAt - tick())
+            sub.Text = ("next in %.1fs · last: %s"):format(remain, S.lastAction)
+            sub.TextColor3 = C.cyan
+        else
+            sub.Text = "пауза"
+            sub.TextColor3 = C.dim
+        end
+
+        info.Text = ("%d actions · %s · VU:%s"):format(
+            S.actions, fmtTime(uptime),
+            vu_ok and "OK" or "no"
+        )
+    end)
+end
+
+task.spawn(function()
+    while gui and gui.Parent do
+        task.wait(0.2)
+        updateUI()
+    end
+end)
+
+-- ═════════ ПУЛЬСАЦИЯ ═════════
+task.spawn(function()
+    while badge and badge.Parent do
+        if S.running then
+            pcall(function()
+                TweenSvc:Create(dot, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    {BackgroundTransparency = 0.5}):Play()
+            end)
+        end
+        task.wait(0.6)
+        if S.running then
+            pcall(function()
+                TweenSvc:Create(dot, TweenInfo.new(0.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    {BackgroundTransparency = 0}):Play()
+            end)
+        end
+        task.wait(0.6)
+    end
+end)
+
+-- ═════════ УПРАВЛЕНИЕ ═════════
+local function setRunning(v)
+    S.running = v
+    if v then
+        S.nextActionAt = tick() + randRange(CFG.MicroMin, CFG.MicroMax)
+        log("продолжено")
+    else
+        log("пауза")
+    end
+    updateUI()
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+    pcall(function() setRunning(not S.running) end)
+end)
+
+closeBtn.MouseEnter:Connect(function()
+    pcall(function() closeBtn.BackgroundColor3 = C.red end)
+end)
+closeBtn.MouseLeave:Connect(function()
+    pcall(function() closeBtn.BackgroundColor3 = C.card2 end)
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+    pcall(function()
+        S.running = false
+        if loopThread then pcall(task.cancel, loopThread) end
+        gui:Destroy()
+        print("[AntiAFK] закрыто")
+    end)
+end)
+
+-- Перетаскивание бейджа
+do
+    local dragging, ds, sp = false, nil, nil
+    badge.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true; ds = i.Position; sp = badge.Position
+        end
+    end)
+    UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
+    UIS.InputChanged:Connect(function(i)
+        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local d = i.Position - ds
+            badge.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+        end
+    end)
+end
+
+-- ═════════ ВНЕШНЕЕ УПРАВЛЕНИЕ ═════════
+_G.KaisarAntiAFKStop = function()
+    S.running = false
+    if loopThread then pcall(task.cancel, loopThread) end
+    if gui then pcall(function() gui:Destroy() end) end
+    print("[AntiAFK] остановлен")
+end
+_G.KaisarAntiAFKToggle = function()
+    setRunning(not S.running)
+end
+_G.KaisarAntiAFKTrigger = function()
+    runNextAction()
+end
+
+-- ═════════ СТАРТ ═════════
+S.nextActionAt = tick() + randRange(CFG.MicroMin, CFG.MicroMax)
+task.wait(0.2)
+runNextAction()  -- сразу одно действие
+updateUI()
+
+log("═══════════════════════════════════════")
+log("AntiAFK Pro активен")
+log(("Интервал: %d-%ds (рандом) · VU: %s"):format(CFG.MicroMin, CFG.MicroMax, tostring(vu_ok)))
+log("Клик по бейджу = пауза · X = закрыть")
+log("Стоп: _G.KaisarAntiAFKStop() · Toggle: _G.KaisarAntiAFKToggle()")
+log("Ручной триггер: _G.KaisarAntiAFKTrigger()")
+log("═══════════════════════════════════════")
+
+end)
+
+if ok then print("[Kaisar AntiAFK Pro] OK")
+else warn("[Kaisar AntiAFK Pro] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
