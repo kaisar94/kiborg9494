@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v51 — stealth TP (velocity/segments), anti-detect mode
+-- Kaisar Lite v52 — AC neutralize + stealth velocity TP
 
-print("[Kaisar Lite v51] BOOT")
+print("[Kaisar Lite v52] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -19,14 +19,14 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v51] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v52] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v51.json"
-local PROG = "kaisar_v51_progress.json"
-local SEL = "kaisar_v51_selected.json"
+local CFG = "kaisar_v52.json"
+local PROG = "kaisar_v52_progress.json"
+local SEL = "kaisar_v52_selected.json"
 
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
@@ -68,7 +68,6 @@ end
 local function tween(o, ti, props) local t = TweenSvc:Create(o, ti, props); t:Play(); return t end
 local function fmtDist(d) if d >= 1000 then return ("%.1fkm"):format(d/1000) end return ("%.0fm"):format(d) end
 local function randRange(a, b) return a + math.random() * (b - a) end
-local function randInt(a, b) return math.random(a, b) end
 
 local function getHum() local c = LP.Character; return c and c:FindFirstChildOfClass("Humanoid") end
 local function getRoot() local c = LP.Character; return c and c:FindFirstChild("HumanoidRootPart") end
@@ -97,6 +96,8 @@ local API = {
     writefile = type(writefile) == "function",
     readfile = type(readfile) == "function",
     identifyexecutor = type(identifyexecutor) == "function",
+    getconnections = type(getconnections) == "function",
+    hookfunction = type(hookfunction) == "function",
 }
 local function executorName()
     if API.identifyexecutor then local ok2, n = pcall(identifyexecutor); return ok2 and tostring(n) or "unknown" end
@@ -145,11 +146,10 @@ local S = {
     Minimized=false, CompactUI=false, Progress={}, ActiveTab="farm",
     Total=0, SessionTaken=0,
     GlobalWatch = true,
+    AntiCheatEnabled = true,
     PickupRadius = 50,
     IncludeModels = false,
     IncludeParts = false,
-    -- Stealth TP
-    TPMode = "velocity",     -- "velocity" | "segments" | "instant"
     TPSpeed = 42,
     _moveId = 0,
     _lastTPAt = 0,
@@ -159,6 +159,7 @@ local S = {
     _ePressedAt = 0,
     Debug = true,
     TPCount = 0,
+    ACStats = {disabled = 0, found = 0, error = ""},
     Det={MinTPInterval=0.05, lastTP=0, lastPrompt=0, PromptCooldown=0.05},
     ScanStats={objects=0, found=0, time=0, tpAttempt=0, tpSuccess=0, tpFail=0, lastMethod="",
         grabAttempt=0, grabDestroyed=0, grabHeld=0, grabHoldDuration=0,
@@ -185,7 +186,7 @@ local function cfgSer()
         Speed={on=S.Speed.on,val=S.Speed.val}, Jump={on=S.Jump.on,val=S.Jump.val},
         God=S.God, AFK=S.AFK, ScanRange=S.ScanRange, PickupRadius=S.PickupRadius,
         IncludeModels=S.IncludeModels, IncludeParts=S.IncludeParts,
-        TPMode=S.TPMode, TPSpeed=S.TPSpeed,
+        TPSpeed=S.TPSpeed, AntiCheatEnabled=S.AntiCheatEnabled,
         SpawnPos=S.SpawnPos and {X=S.SpawnPos.X,Y=S.SpawnPos.Y,Z=S.SpawnPos.Z} or nil,
         CompactUI=S.CompactUI, GlobalWatch=S.GlobalWatch, Debug=S.Debug,
     })
@@ -197,12 +198,12 @@ local function cfgApply(c)
     S.God = c.God == true; S.AFK = c.AFK ~= false
     S.GlobalWatch = c.GlobalWatch ~= false
     S.Debug = c.Debug ~= false
+    S.AntiCheatEnabled = c.AntiCheatEnabled ~= false
     local sr2 = tonumber(c.ScanRange); if not sr2 or sr2 < 1000 then sr2 = 5e8 end
     S.ScanRange = sr2
     S.PickupRadius = tonumber(c.PickupRadius) or S.PickupRadius
     S.IncludeModels = c.IncludeModels == true
     S.IncludeParts = c.IncludeParts == true
-    if type(c.TPMode) == "string" then S.TPMode = c.TPMode end
     S.TPSpeed = tonumber(c.TPSpeed) or S.TPSpeed
     if c.SpawnPos then pcall(function() S.SpawnPos=Vector3.new(c.SpawnPos.X,c.SpawnPos.Y,c.SpawnPos.Z) end) end
     S.CompactUI=c.CompactUI==true
@@ -228,46 +229,140 @@ end
 loadCfg(); loadProg(); loadSelected()
 if S.ScanRange < 1000 then S.ScanRange = 5e8 end
 
-local function setSpeed(on, val)
-    S.Speed.on = on; if val then S.Speed.val = val end
-    if S.Speed.conn then S.Speed.conn:Disconnect(); S.Speed.conn=nil end
-    if not on then local h=getHum(); if h then pcall(function() h.WalkSpeed=16 end) end; return end
-    S.Speed.conn = RunService.Heartbeat:Connect(function() local h=getHum(); if h then pcall(function() h.WalkSpeed=S.Speed.val end) end end)
-    local h=getHum(); if h then pcall(function() h.WalkSpeed=S.Speed.val end) end
+-- ═══════════════════════════════════════════════════════════
+-- АНТИЧИТ-НЕЙТРАЛИЗАТОР
+-- ═══════════════════════════════════════════════════════════
+local antiCheatLog = {}
+
+local function acLog(msg)
+    table.insert(antiCheatLog, 1, tostring(msg))
+    if #antiCheatLog > 30 then table.remove(antiCheatLog) end
+    print("[AC] "..tostring(msg))
 end
-local function setJump(on, val)
-    S.Jump.on = on; if val then S.Jump.val = val end
-    if S.Jump.conn then S.Jump.conn:Disconnect(); S.Jump.conn=nil end
-    if not on then local h=getHum(); if h then pcall(function() h.UseJumpPower=true; h.JumpPower=50 end) end; return end
-    S.Jump.conn = RunService.Heartbeat:Connect(function() local h=getHum(); if h then pcall(function() h.UseJumpPower=true; h.JumpPower=S.Jump.val end) end end)
+
+local SUSPICIOUS_KEYWORDS = {
+    "anticheat", "anti_cheat", "anti-cheat",
+    "detector", "detect", "guard", "protect",
+    "watchdog", "sentinel", "shield",
+    "cheat_guard", "aimbot", "speedhack",
+    "flyguard", "tpguard", "teleportcheck",
+    "velocity_check", "positioncheck",
+}
+
+local function isSuspiciousName(name)
+    if type(name) ~= "string" then return false end
+    local low = string.lower(name)
+    for _, kw in ipairs(SUSPICIOUS_KEYWORDS) do
+        if string.find(low, kw, 1, true) then return true end
+    end
+    return false
 end
-local function startGod()
-    if S.godConn then return end
-    S.godConn = RunService.Heartbeat:Connect(function()
-        if not S.God then return end
-        local h=getHum(); if h then pcall(function() h.MaxHealth=math.huge; h.Health=h.MaxHealth end) end
-    end)
-end
-local function stopGod() if S.godConn then S.godConn:Disconnect(); S.godConn=nil end end
-local function startAFK()
-    if S.afkThread then return end
-    S.afkThread = task.spawn(function()
-        while S.AFK do
-            pcall(function() local vu=game:GetService("VirtualUser"); vu:CaptureController(); vu:ClickButton2(Vector2.new()) end)
-            pcall(function() local h=getHum(); if h then h.Jump=true end end)
-            task.wait(200)
+
+local function neutralizeAntiCheat()
+    if not S.AntiCheatEnabled then return end
+    S.ACStats = {disabled = 0, found = 0, error = ""}
+    acLog("=== поиск античита ===")
+
+    local searchRoots = {
+        PlayerGui,
+        LP:FindFirstChild("PlayerScripts"),
+        game:GetService("ReplicatedFirst"),
+        game:GetService("ReplicatedStorage"),
+    }
+
+    -- 1. Отключаем LocalScripts с подозрительными именами
+    for _, root in ipairs(searchRoots) do
+        if root then
+            local ok2, desc = pcall(function() return root:GetDescendants() end)
+            if ok2 and desc then
+                for _, obj in ipairs(desc) do
+                    if obj:IsA("LocalScript") or obj:IsA("ModuleScript") then
+                        if isSuspiciousName(obj.Name) and not obj.Disabled then
+                            pcall(function() obj.Disabled = true end)
+                            S.ACStats.disabled = S.ACStats.disabled + 1
+                            acLog(("✓ disabled: %s [%s]"):format(obj:GetFullName(), obj.ClassName))
+                        end
+                        S.ACStats.found = S.ACStats.found + 1
+                    end
+                end
+            end
         end
+    end
+
+    -- 2. Отключаем подозрительные соединения на hot signals
+    if API.getconnections then
+        local hotSignals = {
+            LP.Idled,
+            UIS.InputBegan,
+            UIS.InputChanged,
+            UIS.InputEnded,
+            RunService.Heartbeat,
+            RunService.RenderStepped,
+            RunService.Stepped,
+        }
+        for _, sig in ipairs(hotSignals) do
+            pcall(function()
+                local conns = getconnections(sig)
+                if conns then
+                    for _, conn in ipairs(conns) do
+                        if conn.Enabled then
+                            local fn = conn.Function
+                            local okF, str = pcall(function() return tostring(fn) end)
+                            if okF and str and isSuspiciousName(str) then
+                                pcall(function() conn:Disable() end)
+                                S.ACStats.disabled = S.ACStats.disabled + 1
+                                acLog("✓ disabled connection on "..tostring(sig))
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
+    -- 3. Хук на RemoteEvent'ы которые могут кикать/банить
+    if API.hookfunction then
+        local kickKeywords = {"kick", "ban", "punish", "detect", "flag", "report"}
+        local ok3, desc = pcall(function() return game:GetService("ReplicatedStorage"):GetDescendants() end)
+        if ok3 and desc then
+            for _, obj in ipairs(desc) do
+                if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+                    local name = string.lower(obj.Name)
+                    for _, kw in ipairs(kickKeywords) do
+                        if string.find(name, kw, 1, true) then
+                            pcall(function()
+                                local origFire = obj.FireServer
+                                if origFire then
+                                    hookfunction(origFire, function(self, ...)
+                                        acLog(("⛔ заблокирован вызов: %s"):format(obj:GetFullName()))
+                                        return nil
+                                    end)
+                                    S.ACStats.disabled = S.ACStats.disabled + 1
+                                    acLog(("✓ hooked: %s"):format(obj:GetFullName()))
+                                end
+                            end)
+                            break
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    acLog(("итог: найдено %d, отключено %d"):format(S.ACStats.found, S.ACStats.disabled))
+end
+
+-- Запуск античита
+if S.AntiCheatEnabled then
+    task.spawn(function()
+        task.wait(1)
+        neutralizeAntiCheat()
     end)
 end
-local function stopAFK() if S.afkThread then pcall(task.cancel, S.afkThread); S.afkThread = nil end end
 
-local function getVIM() local ok2, v = pcall(function() return game:GetService("VirtualInputManager") end) return ok2 and v or nil end
-
--- ═════════ STEALTH TRAVEL ═════════
--- Универсальная плавная перемещалка к точке.
--- velocity: физическое движение через AssemblyLinearVelocity (безопасно)
--- segments: разбивает путь на хопы по 40 studs (быстро + под порогом детекта)
--- instant: оригинальный PivotTo (быстро но детектится)
+-- ═══════════════════════════════════════════════════════════
+-- STEALTH TRAVEL (velocity)
+-- ═══════════════════════════════════════════════════════════
 local function stealthTravel(targetPos, silent, channel)
     local char = LP.Character
     if not char then return false, "no-char" end
@@ -279,93 +374,48 @@ local function stealthTravel(targetPos, silent, channel)
     local distance = (targetPos - startPos).Magnitude
     if distance < 5 then return true, "already-there" end
 
-    -- Отмена предыдущего движения
     S._moveId = (S._moveId or 0) + 1
     local myId = S._moveId
-
-    local mode = S.TPMode or "velocity"
     local speed = math.clamp(S.TPSpeed or 42, 20, 80)
 
     if not silent then
-        log(("🚀 travel %s: %.0f studs @ %.0f studs/s"):format(mode, distance, speed), C.cyan)
+        print(("[Kaisar] 🚀 travel: %.0f studs @ %.0f studs/s"):format(distance, speed))
     end
 
-    if mode == "instant" then
-        -- Оригинальный PivotTo — быстро, но детектится
-        local function tryInstant()
-            local c = LP.Character
-            if not c then return false end
-            pcall(function() c:PivotTo(CFrame.new(targetPos)) end)
-            local r = c:FindFirstChild("HumanoidRootPart")
-            if r then
-                pcall(function()
-                    r.AssemblyLinearVelocity = Vector3.zero
-                    r.AssemblyAngularVelocity = Vector3.zero
-                end)
-            end
-            return true
-        end
-        tryInstant()
-        task.defer(function() pcall(tryInstant) end)
-        task.delay(0.05, function() pcall(tryInstant) end)
-        return true, "instant"
+    local origWS = hum and hum.WalkSpeed or 16
+    if hum then pcall(function() hum.WalkSpeed = speed end) end
 
-    elseif mode == "segments" then
-        -- Разбиваем путь на хопы по 40 studs с паузой 40-70мс
-        local hopSize = 40
-        local hops = math.ceil(distance / hopSize)
-        local startCF = root.CFrame
-        local targetCF = CFrame.new(targetPos)
-        for i = 1, hops do
-            if S._moveId ~= myId then return false, "cancelled" end
-            local frac = i / hops
-            local hopCF = startCF:Lerp(targetCF, frac)
-            pcall(function() root.CFrame = hopCF end)
-            task.wait(randRange(0.04, 0.07))
+    local t0 = tick()
+    local timeout = math.clamp(distance / speed + 3, 3, 30)
+    local reached = false
+
+    while tick() - t0 < timeout do
+        if S._moveId ~= myId then
+            if hum then pcall(function() hum.WalkSpeed = origWS end) end
+            return false, "cancelled"
         end
+        local curRoot = char:FindFirstChild("HumanoidRootPart")
+        if not curRoot then break end
+        local p = curRoot.Position
+        local d = (targetPos - p).Magnitude
+        if d < 4 then reached = true; break end
+        local dir = (targetPos - p).Unit
         pcall(function()
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
+            curRoot.AssemblyLinearVelocity = dir * speed
         end)
-        return true, "segments"
-
-    else
-        -- velocity (по умолчанию, самый безопасный)
-        local origWS = hum and hum.WalkSpeed or 16
-        if hum then pcall(function() hum.WalkSpeed = speed end) end
-
-        local t0 = tick()
-        local timeout = math.clamp(distance / speed + 3, 3, 30)
-        local reached = false
-
-        while tick() - t0 < timeout do
-            if S._moveId ~= myId then
-                if hum then pcall(function() hum.WalkSpeed = origWS end) end
-                return false, "cancelled"
-            end
-            local curRoot = char:FindFirstChild("HumanoidRootPart")
-            if not curRoot then break end
-            local p = curRoot.Position
-            local d = (targetPos - p).Magnitude
-            if d < 4 then reached = true; break end
-            local dir = (targetPos - p).Unit
-            pcall(function()
-                curRoot.AssemblyLinearVelocity = dir * speed
-            end)
-            task.wait(0.03)
-        end
-
-        if hum then pcall(function() hum.WalkSpeed = origWS end) end
-        pcall(function()
-            local cr = char:FindFirstChild("HumanoidRootPart")
-            if cr then cr.AssemblyLinearVelocity = Vector3.zero end
-        end)
-
-        return reached, reached and "velocity" or "timeout"
+        task.wait(0.03)
     end
+
+    if hum then pcall(function() hum.WalkSpeed = origWS end) end
+    pcall(function()
+        local cr = char:FindFirstChild("HumanoidRootPart")
+        if cr then cr.AssemblyLinearVelocity = Vector3.zero end
+    end)
+
+    return reached, reached and "velocity" or "timeout"
 end
 
-local function tpTo(p, _noJitter)
+local function tpTo(p)
     if not p then return false end
     local ok2, _ = stealthTravel(p + Vector3.new(0, 2, 0), true, "tpTo")
     return ok2
@@ -390,7 +440,7 @@ local function autoSpawn(silent)
     if p then
         S.SpawnPos = p
         saveCfg()
-        if not silent then log(("📍 автоспавн: %.0f,%.0f,%.0f"):format(p.X,p.Y,p.Z), C.green) end
+        if not silent then print(("[Kaisar] 📍 автоспавн: %.0f,%.0f,%.0f"):format(p.X,p.Y,p.Z)) end
         return true
     end
     return false
@@ -428,23 +478,19 @@ local function visualGrabBurst()
     screenPulse(C.green, true)
 end
 
-local function updateDiag(txt)
-    if diagText then pcall(function() diagText.Text = txt end) end
-end
-
 local function forceTPSpawn(silent, isGrab, channel)
     if not S.SpawnPos then
-        if not autoSpawn(silent) then log("⚠ TP: SpawnPos=nil", C.red); return false end
+        if not autoSpawn(silent) then print("[Kaisar] ⚠ SpawnPos=nil"); return false end
     end
     local char = LP.Character
-    if not char then log("⚠ TP: Character=nil", C.red); return false end
+    if not char then print("[Kaisar] ⚠ Character=nil"); return false end
 
     local targetPos = S.SpawnPos + Vector3.new(0, 3, 0)
     local ok2, method = stealthTravel(targetPos, silent, channel)
 
     if not ok2 then
         if method == "already-there" then return false end
-        if not silent then log(("⚠ TP failed: %s"):format(tostring(method)), C.gold) end
+        if not silent then print(("[Kaisar] ⚠ TP failed: %s"):format(tostring(method))) end
         return false
     end
 
@@ -457,9 +503,9 @@ local function forceTPSpawn(silent, isGrab, channel)
     if not silent then
         if isGrab then visualGrabBurst(); sound(SFX.ok)
         else screenPulse(C.cyan, false); sound(SFX.spawn) end
-        log(("⚡ TP [%s/%s] → %.0f,%.0f,%.0f"):format(
+        print(("[Kaisar] ⚡ TP [%s/%s] → %.0f,%.0f,%.0f"):format(
             tostring(channel), tostring(method),
-            S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z), C.green)
+            S.SpawnPos.X, S.SpawnPos.Y, S.SpawnPos.Z))
     end
     return true
 end
@@ -469,11 +515,53 @@ LP.CharacterAdded:Connect(function()
     if S.God then startGod() end
     if not S.SpawnPos then autoSpawn() end
 end)
+
+-- ═══════════════════════════════════════════════════════════
+-- модули скорости/прыжка/god/afk
+-- ═══════════════════════════════════════════════════════════
+local function setSpeed(on, val)
+    S.Speed.on = on; if val then S.Speed.val = val end
+    if S.Speed.conn then S.Speed.conn:Disconnect(); S.Speed.conn=nil end
+    if not on then local h=getHum(); if h then pcall(function() h.WalkSpeed=16 end) end; return end
+    S.Speed.conn = RunService.Heartbeat:Connect(function() local h=getHum(); if h then pcall(function() h.WalkSpeed=S.Speed.val end) end end)
+    local h=getHum(); if h then pcall(function() h.WalkSpeed=S.Speed.val end) end
+end
+local function setJump(on, val)
+    S.Jump.on = on; if val then S.Jump.val = val end
+    if S.Jump.conn then S.Jump.conn:Disconnect(); S.Jump.conn=nil end
+    if not on then local h=getHum(); if h then pcall(function() h.UseJumpPower=true; h.JumpPower=50 end) end; return end
+    S.Jump.conn = RunService.Heartbeat:Connect(function() local h=getHum(); if h then pcall(function() h.UseJumpPower=true; h.JumpPower=S.Jump.val end) end end)
+end
+local function startGod()
+    if S.godConn then return end
+    S.godConn = RunService.Heartbeat:Connect(function()
+        if not S.God then return end
+        local h=getHum(); if h then pcall(function() h.MaxHealth=math.huge; h.Health=h.MaxHealth end) end
+    end)
+end
+local function stopGod() if S.godConn then S.godConn:Disconnect(); S.godConn=nil end end
+local function startAFK()
+    if S.afkThread then return end
+    S.afkThread = task.spawn(function()
+        while S.AFK do
+            pcall(function() local vu=game:GetService("VirtualUser"); vu:CaptureController(); vu:ClickButton2(Vector2.new()) end)
+            pcall(function() local h=getHum(); if h then h.Jump=true end end)
+            task.wait(200)
+        end
+    end)
+end
+local function stopAFK() if S.afkThread then pcall(task.cancel, S.afkThread); S.afkThread = nil end end
+
+local function getVIM() local ok2, v = pcall(function() return game:GetService("VirtualInputManager") end) return ok2 and v or nil end
+
 task.delay(1, function()
     if S.God then startGod() end
     if S.AFK then startAFK() end
 end)
 
+-- ═══════════════════════════════════════════════════════════
+-- СКАН
+-- ═══════════════════════════════════════════════════════════
 local function scanAllProgressive(onProgress)
     local t0 = tick()
     S.Items = {}
@@ -526,17 +614,20 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
+-- ═══════════════════════════════════════════════════════════
+-- TRIGGERS / WATCHERS
+-- ═══════════════════════════════════════════════════════════
 local function triggerPickup(name, channel)
     if not S.GlobalWatch then return end
     if tick() - S._lastTPAt < 0.05 then return end
     if not S.SpawnPos then autoSpawn(true) end
-    if not S.SpawnPos then log("⚠ trigger: SpawnPos=nil", C.red); return end
+    if not S.SpawnPos then return end
     S._lastTPAt = tick()
     S._lastTPName = tostring(name or "?")
     S._lastEventText = ("%s via %s"):format(tostring(name), tostring(channel))
     S.ScanStats.globalTPCount = S.ScanStats.globalTPCount + 1
     S.ScanStats.tpWatcherCount = S.ScanStats.tpWatcherCount + 1
-    log(("⚡ [%s] %s → TP #%d"):format(tostring(channel), tostring(name), S.TPCount + 1), C.green)
+    print(("[Kaisar] ⚡ [%s] %s → TP #%d"):format(tostring(channel), tostring(name), S.TPCount + 1))
     task.spawn(function() forceTPSpawn(false, true, channel) end)
 end
 
@@ -703,7 +794,7 @@ local function watchAllItems()
             n = n + 1
         end
     end
-    log(("🎯 watch %d объектов"):format(n), C.cyan)
+    print(("[Kaisar] 🎯 watch %d объектов"):format(n))
 end
 
 local function startEggPolling()
@@ -824,15 +915,17 @@ local function stealOne(item, holdBarFrame, holdBarFill)
 
     local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
     if okG then
-        S.Total = (S.Total or 0) + 1
-        S.SessionTaken = (S.SessionTaken or 0) + 1
+        S.Total = S.Total + 1
+        S.SessionTaken = S.SessionTaken + 1
         if not S.Progress[item.key] then S.Progress[item.key]=true; saveProg() end
-        log(("%s → %s"):format(kindInfo.icon, item.name), C.green)
+        print(("[Kaisar] %s → %s"):format(kindInfo.icon, item.name))
     end
     return okG
 end
 
+-- ═══════════════════════════════════════════════════════════
 -- UI
+-- ═══════════════════════════════════════════════════════════
 gui = Instance.new("ScreenGui")
 gui.Name = "KaisarLite"; gui.ResetOnSpawn = false; gui.DisplayOrder = 100
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Global; gui.Parent = PlayerGui; gui.IgnoreGuiInset = true
@@ -843,8 +936,8 @@ tpBurst = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0)
     BackgroundColor3 = C.green, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 152 }, gui)
 
 diagPanel = mk("Frame", {
-    Size = UDim2.new(0, 320, 0, 110),
-    Position = UDim2.new(1, -330, 1, -120),
+    Size = UDim2.new(0, 340, 0, 130),
+    Position = UDim2.new(1, -350, 1, -140),
     BackgroundColor3 = C.bgDeep, BackgroundTransparency = 0.15,
     BorderSizePixel = 0, ZIndex = 165, Visible = true,
 }, gui)
@@ -859,7 +952,7 @@ diagText = mk("TextLabel", {
 
 task.spawn(function()
     while true do
-        task.wait(0.2)
+        task.wait(0.25)
         if not diagPanel or not diagPanel.Parent then break end
         if not S.Debug then
             pcall(function() diagPanel.Visible = false end)
@@ -876,16 +969,18 @@ task.spawn(function()
         local posTxt = "?"
         local r = getRoot()
         if r then posTxt = ("%.0f,%.0f"):format(r.Position.X, r.Position.Z) end
-        updateDiag(('<font color="#%s">GW:%s</font> TP:#%d [%s] | 📍%s | 👤%s\n🖐%d 🎒%d | 📋%d obj\n<font color="#a0a0b8">last: %s</font>'):format(
+        diagText.Text = ('<font color="#%s">GW:%s</font> TP:#%d [velocity @ %d] | 📍%s | 👤%s\n🖐%d 🎒%d | 📋%d obj | AC:%s (off=%d)\n<font color="#a0a0b8">last: %s</font>'):format(
             S.GlobalWatch and "34c759" or "ef4444",
             S.GlobalWatch and "ON" or "OFF",
             S.TPCount,
-            S.TPMode or "?",
+            S.TPSpeed,
             spawnTxt, posTxt,
             #toolsInChar, #toolsInBP,
             #S.Items,
+            S.AntiCheatEnabled and "ON" or "OFF",
+            S.ACStats.disabled or 0,
             S._lastEventText or "—"
-        ))
+        )
     end
 end)
 
@@ -900,6 +995,7 @@ mk("TextLabel", { Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, -1, 
     BackgroundTransparency = 1, Text = "HOLD E", TextColor3 = C.cyan,
     Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 161 }, holdBarFrame)
 
+-- LOADING overlay
 local loadOverlay = mk("Frame", {
     Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
     BackgroundColor3 = Color3.fromRGB(0,0,0), BackgroundTransparency = 0.4,
@@ -928,15 +1024,12 @@ local loadCount = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 20), Position = 
 local loadFound = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 20), Position = UDim2.new(0, 20, 0, 140),
     BackgroundTransparency = 1, Text = "Найдено: 0", TextColor3 = C.gold,
     Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
-local loadKindBreakdown = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 18), Position = UDim2.new(0, 20, 0, 162),
-    BackgroundTransparency = 1, Text = "", TextColor3 = C.cyan,
-    Font = Enum.Font.GothamMedium, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
 
 local function showLoadOverlay()
     pcall(function()
         loadOverlay.Visible = true; loadOverlay.BackgroundTransparency = 0.4
         loadProgFill.Size = UDim2.new(0, 0, 1, 0); loadCount.Text = "0 / 0"
-        loadFound.Text = "Найдено: 0"; loadKindBreakdown.Text = ""; loadTitle.Text = "Сканирую..."
+        loadFound.Text = "Найдено: 0"; loadTitle.Text = "Сканирую..."
     end)
 end
 local function updateLoadProgress(i, total, found)
@@ -945,8 +1038,6 @@ local function updateLoadProgress(i, total, found)
         loadProgFill.Size = UDim2.new(pct, 0, 1, 0)
         loadCount.Text = ("%d / %d  (%.0f%%)"):format(i, total, pct*100)
         loadFound.Text = ("Найдено: %d"):format(found)
-        local bk = S.ScanStats.byKind
-        loadKindBreakdown.Text = ("🥚%d 🔘%d 👆%d 🛠%d"):format(bk.egg or 0, bk.prompt or 0, bk.click or 0, bk.tool or 0)
     end)
 end
 local function hideLoadOverlay()
@@ -957,7 +1048,7 @@ local function hideLoadOverlay()
     end)
 end
 
-local WIN_W, WIN_H = 480, 760
+local WIN_W, WIN_H = 480, 780
 local COLL_W, COLL_H = 280, 54
 
 local win = mk("Frame", { Size = UDim2.new(0, WIN_W, 0, WIN_H),
@@ -984,7 +1075,7 @@ local titleL = mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDi
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v51",
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v52",
     TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
@@ -1230,7 +1321,7 @@ function log(msg, color)
     print("[Kaisar] "..tostring(msg))
 end
 
-local updItemList, updateStatusBadge, updSpawnBadge, updateModeBadge
+local updItemList, updateStatusBadge, updSpawnBadge
 
 local ord = 1
 section(tabFarm, "Спавн", "🏠", ord, C.accent); ord = ord + 1
@@ -1261,12 +1352,12 @@ mkSpawnBtn("🎯 Найти", C.accent, function() if autoSpawn() then updSpawnB
 mkSpawnBtn("↩ На спавн [L]", C.cyan, function() if forceTPSpawn(false, false, "manual") then notify("На спавне", C.cyan) else notify("Спавн не задан", C.gold) end end)
 
 section(tabFarm, "TP когда подобрал", "⚡", ord, C.green); ord = ord + 1
-local gwBadge = badge(tabFarm, "⚡ TP ON", C.green, ord); ord = ord + 1
+local gwBadge = badge(tabFarm, "⚡ TP ON (velocity)", C.green, ord); ord = ord + 1
 toggle(tabFarm, "TP при подборе (глобально)", S.GlobalWatch, function(on)
     S.GlobalWatch = on
     saveCfg()
     if on then
-        gwBadge.Text = "⚡ TP ON"
+        gwBadge.Text = "⚡ TP ON (velocity)"
         gwBadge.TextColor3 = C.green
         local s = gwBadge:FindFirstChildOfClass("UIStroke"); if s then pcall(function() s.Color = C.green end) end
         log("⚡ TP watcher ВКЛ", C.green)
@@ -1410,46 +1501,10 @@ logLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,80), BackgroundColor3 = C.bgDe
     TextWrapped = true, RichText = true, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
 round(logLbl, 8); stroke(logLbl, C.border, 1, 0.5); pad(logLbl, 6)
 
--- ═════════ SETTINGS ═════════
+-- SETTINGS
 ord = 1
-
--- STEALTH TP (главная новая секция)
-section(tabSettings, "Stealth TP (anti-detect)", "🕶", ord, C.cyan); ord = ord + 1
-local tpModeBadge = badge(tabSettings, "режим: velocity", C.cyan, ord); ord = ord + 1
-updateModeBadge = function()
-    local modes = {
-        velocity = {"velocity", C.green, "velocity (безопасно)"},
-        segments = {"segments", C.cyan, "segments (быстро)"},
-        instant = {"instant", C.red, "instant (детектится!)"},
-    }
-    local info = modes[S.TPMode] or modes.velocity
-    tpModeBadge.Text = "режим: "..info[3]
-    tpModeBadge.TextColor3 = info[2]
-    local s = tpModeBadge:FindFirstChildOfClass("UIStroke"); if s then pcall(function() s.Color = info[2] end) end
-end
-updateModeBadge()
-
-local modeRow = mk("Frame", { Size = UDim2.new(1,0,0,36), BackgroundTransparency = 1, LayoutOrder = ord, ZIndex = 3 }, tabSettings)
-ord = ord + 1
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, modeRow)
-local function mkModeBtn(text, mode, col)
-    local b = mk("TextButton", { Size = UDim2.new(1/3, -3, 1, 0), BackgroundColor3 = col, BackgroundTransparency = 0.85,
-        BorderSizePixel = 0, Text = text, TextColor3 = Color3.new(1,1,1),
-        Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true, ZIndex = 4 }, modeRow)
-    round(b, 7); stroke(b, col, 1, 0.3)
-    b.MouseButton1Click:Connect(function()
-        S.TPMode = mode
-        saveCfg()
-        updateModeBadge()
-        log(("режим TP: %s"):format(mode), col)
-    end)
-    return b
-end
-mkModeBtn("velocity", "velocity", C.green)
-mkModeBtn("segments", "segments", C.cyan)
-mkModeBtn("instant", "instant", C.red)
-
+section(tabSettings, "Stealth TP", "🕶", ord, C.cyan); ord = ord + 1
+badge(tabSettings, "velocity — античит не видит телепорта", C.cyan, ord); ord = ord + 1
 slider(tabSettings, "TP скорость (studs/s)", 20, 80, S.TPSpeed, function(v)
     S.TPSpeed = math.floor(v)
     saveCfg()
@@ -1457,7 +1512,44 @@ slider(tabSettings, "TP скорость (studs/s)", 20, 80, S.TPSpeed, function
         log(("⚠ TP скорость %d > 55 — риск детекта"):format(S.TPSpeed), C.orange)
     end
 end, ord); ord = ord + 1
-badge(tabSettings, "velocity = безопасно но медленно · segments = быстро · instant = бан", C.dim, ord, 22); ord = ord + 1
+badge(tabSettings, "42 = безопасно · 60+ = быстро + риск", C.dim, ord, 22); ord = ord + 1
+
+section(tabSettings, "Античит-нейтрализатор", "🛡", ord, C.red); ord = ord + 1
+local acBadge = badge(tabSettings, ("AC: %s · off=%d"):format(S.AntiCheatEnabled and "ON" or "OFF", S.ACStats.disabled or 0), S.AntiCheatEnabled and C.green or C.dim, ord); ord = ord + 1
+toggle(tabSettings, "Отключать античит-скрипты", S.AntiCheatEnabled, function(on)
+    S.AntiCheatEnabled = on
+    saveCfg()
+    if on then
+        task.spawn(function()
+            task.wait(0.1)
+            neutralizeAntiCheat()
+            acBadge.Text = ("AC: ON · off=%d"):format(S.ACStats.disabled or 0)
+            acBadge.TextColor3 = C.green
+            local s = acBadge:FindFirstChildOfClass("UIStroke"); if s then pcall(function() s.Color = C.green end) end
+        end)
+    else
+        acBadge.Text = "AC: OFF"
+        acBadge.TextColor3 = C.dim
+        local s = acBadge:FindFirstChildOfClass("UIStroke"); if s then pcall(function() s.Color = C.dim end) end
+    end
+end, ord); ord = ord + 1
+button(tabSettings, "🔄 Перезапустить античит-скан", C.orange, function()
+    if S.AntiCheatEnabled then
+        neutralizeAntiCheat()
+        acBadge.Text = ("AC: ON · off=%d"):format(S.ACStats.disabled or 0)
+    else
+        notify("античит отключён — включи тумблер выше", C.gold)
+    end
+end, ord); ord = ord + 1
+button(tabSettings, "📜 Показать лог античита", C.cyan, function()
+    print("═══════════════════════════════════════")
+    print("=== ЛОГ АНТИЧИТА ===")
+    for i, msg in ipairs(antiCheatLog) do
+        print(("%d. %s"):format(i, msg))
+    end
+    print("═══════════════════════════════════════")
+    notify("лог античита в консоль (F9)", C.cyan)
+end, ord); ord = ord + 1
 
 section(tabSettings, "Скорость", "⚡", ord, C.gold); ord = ord + 1
 toggle(tabSettings, "Speedhack", S.Speed.on, function(on) setSpeed(on, (speedSlider and speedSlider.Value) or S.Speed.val); saveCfg() end, ord); ord = ord + 1
@@ -1499,7 +1591,7 @@ tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
 
 switchTab("farm"); updItemList(); updateStatusBadge()
-notify("Kaisar v51 · stealth TP (velocity default)", C.green)
+notify("Kaisar v52 · AC + stealth velocity TP", C.green)
 
 task.spawn(function()
     task.wait(0.5)
@@ -1525,11 +1617,13 @@ task.spawn(function()
     startEKeyWatcher()
 
     log("⚡ 6 каналов детекта активны", C.green)
-    log(("🕶 Stealth TP: %s @ %d studs/s"):format(S.TPMode, S.TPSpeed), C.cyan)
-    log("   velocity = невидимо для античита · segments = быстро · instant = детект", C.cyan)
+    log(("🕶 Stealth TP: velocity @ %d studs/s"):format(S.TPSpeed), C.cyan)
+    log(("🛡 Античит-нейтрализатор: %s (off=%d)"):format(
+        S.AntiCheatEnabled and "ON" or "OFF",
+        S.ACStats.disabled or 0), S.AntiCheatEnabled and C.green or C.dim)
 end)
 
 end)
 
-if ok then print("[Kaisar Lite v51] ✓ OK")
-else warn("[Kaisar Lite v51] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+if ok then print("[Kaisar Lite v52] ✓ OK")
+else warn("[Kaisar Lite v52] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
