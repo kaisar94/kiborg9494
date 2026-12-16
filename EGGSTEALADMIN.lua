@@ -1,7 +1,7 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v50 + Fly — diff polling, stealth fly mode
+-- Kaisar Lite v51 — v50 + Fly + Admin (noclip, invis, fullbright, esp, spectate, clicktp и т.д.)
 
-print("[Kaisar Lite v50+Fly] BOOT")
+print("[Kaisar Lite v51] BOOT")
 local ok, err = pcall(function()
 
 local Players = game:GetService("Players")
@@ -10,6 +10,7 @@ local UIS = game:GetService("UserInputService")
 local TweenSvc = game:GetService("TweenService")
 local HttpSvc = game:GetService("HttpService")
 local SoundSvc = game:GetService("SoundService")
+local Lighting = game:GetService("Lighting")
 local WS = workspace
 local LP = Players.LocalPlayer
 
@@ -19,21 +20,22 @@ if not PlayerGui then
     local t0 = tick()
     repeat task.wait(0.1); PlayerGui = getPG() until PlayerGui or tick() - t0 > 10
 end
-if not PlayerGui then warn("[Kaisar v50] нет PlayerGui"); return end
+if not PlayerGui then warn("[Kaisar v51] нет PlayerGui"); return end
 for _, o in ipairs(PlayerGui:GetChildren()) do
     if o:IsA("ScreenGui") and o.Name:match("^Kaisar") then pcall(function() o:Destroy() end) end
 end
 
-local CFG = "kaisar_v50.json"
-local PROG = "kaisar_v50_progress.json"
-local SEL = "kaisar_v50_selected.json"
+local CFG = "kaisar_v51.json"
+local PROG = "kaisar_v51_progress.json"
+local SEL = "kaisar_v51_selected.json"
 
 local C = {
     bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
     card2=Color3.fromRGB(28,28,40), hover=Color3.fromRGB(46,46,66),
     accent=Color3.fromRGB(168,85,247), accent2=Color3.fromRGB(99,102,241), neon=Color3.fromRGB(217,70,239),
     cyan=Color3.fromRGB(34,211,238), green=Color3.fromRGB(34,197,94), red=Color3.fromRGB(239,68,68),
-    gold=Color3.fromRGB(250,204,21), text=Color3.fromRGB(240,240,248), text2=Color3.fromRGB(180,180,200),
+    gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
+    text=Color3.fromRGB(240,240,248), text2=Color3.fromRGB(180,180,200),
     dim=Color3.fromRGB(120,120,140), border=Color3.fromRGB(48,48,68), border2=Color3.fromRGB(64,64,92),
 }
 
@@ -138,6 +140,17 @@ local S = {
     Speed={on=false, val=100, conn=nil}, Jump={on=false, val=300, conn=nil},
     God=false, godConn=nil, AFK=true, afkThread=nil,
     Fly={on=false, speed=50, conn=nil},
+    -- Admin features
+    Noclip={on=false, conn=nil},
+    Invisible={on=false, conn=nil},
+    Fullbright={on=false, saved=nil},
+    ESPPlayers={on=false, highlights={}},
+    Freecam={on=false, conn=nil, mouseConn=nil, savedType=nil, savedCF=nil, pos=nil, rot=nil},
+    AntiVoid={on=false, conn=nil},
+    ClickTP={on=false, conn=nil},
+    Spectate={on=false, target=nil},
+    AntiRagdoll={on=false, conn=nil},
+    CharScale={on=false, val=1, conn=nil},
     SpawnPos=nil,
     Items={}, Selected={}, ScanRange=5e8,
     GrabTimeout=10, MaxHoldDuration=15,
@@ -184,6 +197,7 @@ local function cfgSer()
         IncludeModels=S.IncludeModels, IncludeParts=S.IncludeParts,
         SpawnPos=S.SpawnPos and {X=S.SpawnPos.X,Y=S.SpawnPos.Y,Z=S.SpawnPos.Z} or nil,
         CompactUI=S.CompactUI, GlobalWatch=S.GlobalWatch, Debug=S.Debug,
+        -- Admin flags (не сохраняем transient: noclip/invis/etc — выключаются при рестарте)
     })
 end
 local function cfgApply(c)
@@ -256,7 +270,7 @@ local function startAFK()
 end
 local function stopAFK() if S.afkThread then pcall(task.cancel, S.afkThread); S.afkThread = nil end end
 
--- ═════════ FLY MODE ═════════
+-- ═════════ FLY ═════════
 local function startFly()
     S.Fly.on = true
     if S.Fly.conn then S.Fly.conn:Disconnect(); S.Fly.conn = nil end
@@ -268,7 +282,6 @@ local function startFly()
         if not hrp then return end
         local hum = char:FindFirstChildOfClass("Humanoid")
         if hum then pcall(function() hum.PlatformStand = true end) end
-
         local bv = hrp:FindFirstChild("FlyBodyVelocity")
         if not bv then
             bv = Instance.new("BodyVelocity")
@@ -286,7 +299,6 @@ local function startFly()
             bg.D = 100
             bg.Parent = hrp
         end
-
         local cam = WS.CurrentCamera
         if cam then
             bg.CFrame = cam.CFrame
@@ -305,7 +317,6 @@ local function startFly()
         end
     end)
 end
-
 local function stopFly()
     S.Fly.on = false
     if S.Fly.conn then S.Fly.conn:Disconnect(); S.Fly.conn = nil end
@@ -319,6 +330,342 @@ local function stopFly()
         local hum = char:FindFirstChildOfClass("Humanoid")
         if hum then pcall(function() hum.PlatformStand = false end) end
     end
+end
+
+-- ═════════ ADMIN: NOCLIP ═════════
+local function startNoclip()
+    S.Noclip.on = true
+    if S.Noclip.conn then S.Noclip.conn:Disconnect() end
+    S.Noclip.conn = RunService.Stepped:Connect(function()
+        if not S.Noclip.on then return end
+        local ch = LP.Character
+        if not ch then return end
+        for _, p in ipairs(ch:GetDescendants()) do
+            if p:IsA("BasePart") then
+                pcall(function() p.CanCollide = false end)
+            end
+        end
+    end)
+end
+local function stopNoclip()
+    S.Noclip.on = false
+    if S.Noclip.conn then S.Noclip.conn:Disconnect(); S.Noclip.conn = nil end
+    local ch = LP.Character
+    if ch then
+        for _, p in ipairs(ch:GetDescendants()) do
+            if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+                pcall(function() p.CanCollide = true end)
+            end
+        end
+    end
+end
+
+-- ═════════ ADMIN: INVISIBLE ═════════
+local function applyInvisible()
+    local ch = LP.Character
+    if not ch then return end
+    for _, p in ipairs(ch:GetDescendants()) do
+        if p:IsA("BasePart") then
+            pcall(function()
+                p.LocalTransparencyModifier = 1
+                p.Transparency = 1
+            end)
+        elseif p:IsA("Decal") then
+            pcall(function() p.Transparency = 1 end)
+        end
+    end
+end
+local function startInvisible()
+    S.Invisible.on = true
+    applyInvisible()
+    if S.Invisible.conn then S.Invisible.conn:Disconnect() end
+    S.Invisible.conn = RunService.Heartbeat:Connect(function()
+        if S.Invisible.on then applyInvisible() end
+    end)
+end
+local function stopInvisible()
+    S.Invisible.on = false
+    if S.Invisible.conn then S.Invisible.conn:Disconnect(); S.Invisible.conn = nil end
+    local ch = LP.Character
+    if ch then
+        for _, p in ipairs(ch:GetDescendants()) do
+            if p:IsA("BasePart") then
+                pcall(function()
+                    p.LocalTransparencyModifier = 0
+                    p.Transparency = 0
+                end)
+            elseif p:IsA("Decal") then
+                pcall(function() p.Transparency = 0 end)
+            end
+        end
+    end
+end
+
+-- ═════════ ADMIN: FULLBRIGHT ═════════
+local function startFullbright()
+    S.Fullbright.on = true
+    if not S.Fullbright.saved then
+        S.Fullbright.saved = {
+            Ambient = Lighting.Ambient,
+            OutdoorAmbient = Lighting.OutdoorAmbient,
+            Brightness = Lighting.Brightness,
+            ClockTime = Lighting.ClockTime,
+            FogEnd = Lighting.FogEnd,
+            GlobalShadows = Lighting.GlobalShadows,
+        }
+    end
+    Lighting.Ambient = Color3.new(1, 1, 1)
+    Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+    Lighting.Brightness = 2
+    Lighting.ClockTime = 14
+    Lighting.FogEnd = 100000
+    Lighting.GlobalShadows = false
+end
+local function stopFullbright()
+    S.Fullbright.on = false
+    if S.Fullbright.saved then
+        local s = S.Fullbright.saved
+        Lighting.Ambient = s.Ambient
+        Lighting.OutdoorAmbient = s.OutdoorAmbient
+        Lighting.Brightness = s.Brightness
+        Lighting.ClockTime = s.ClockTime
+        Lighting.FogEnd = s.FogEnd
+        Lighting.GlobalShadows = s.GlobalShadows
+        S.Fullbright.saved = nil
+    end
+end
+
+-- ═════════ ADMIN: ESP PLAYERS ═════════
+local function refreshPlayerESP()
+    for _, hl in pairs(S.ESPPlayers.highlights) do
+        if hl and hl.Parent then pcall(function() hl:Destroy() end) end
+    end
+    S.ESPPlayers.highlights = {}
+    if not S.ESPPlayers.on then return end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and plr.Character then
+            local hl = Instance.new("Highlight")
+            hl.FillColor = C.red
+            hl.OutlineColor = C.gold
+            hl.FillTransparency = 0.55
+            hl.OutlineTransparency = 0
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Adornee = plr.Character
+            local parented = false
+            pcall(function() hl.Parent = game:GetService("CoreGui"); parented = true end)
+            if not parented then pcall(function() hl.Parent = PlayerGui end) end
+            S.ESPPlayers.highlights[plr] = hl
+        end
+    end
+end
+local function startPlayerESP()
+    S.ESPPlayers.on = true
+    refreshPlayerESP()
+end
+local function stopPlayerESP()
+    S.ESPPlayers.on = false
+    refreshPlayerESP()
+end
+
+-- ═════════ ADMIN: FREECAM ═════════
+local function startFreecam()
+    local cam = WS.CurrentCamera
+    if not cam then return end
+    S.Freecam.on = true
+    S.Freecam.savedType = cam.CameraType
+    S.Freecam.savedCF = cam.CFrame
+    S.Freecam.pos = cam.CFrame.Position
+    S.Freecam.rot = cam.CFrame
+    cam.CameraType = Enum.CameraType.Scriptable
+    S.Freecam.conn = RunService.RenderStepped:Connect(function(dt)
+        if not S.Freecam.on then return end
+        local cam2 = WS.CurrentCamera
+        if not cam2 then return end
+        local move = Vector3.zero
+        if UIS:IsKeyDown(Enum.KeyCode.W) then move = move + S.Freecam.rot.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then move = move - S.Freecam.rot.LookVector end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then move = move - S.Freecam.rot.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then move = move + S.Freecam.rot.RightVector end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) then move = move + Vector3.new(0, 1, 0) end
+        if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then move = move - Vector3.new(0, 1, 0) end
+        if move.Magnitude > 0 then
+            S.Freecam.pos = S.Freecam.pos + move.Unit * 80 * dt
+        end
+        S.Freecam.rot = CFrame.new(S.Freecam.pos) * (S.Freecam.rot - S.Freecam.rot.Position)
+        cam2.CFrame = S.Freecam.rot
+    end)
+    S.Freecam.mouseConn = UIS.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement then
+            local delta = input.Delta
+            S.Freecam.rot = S.Freecam.rot * CFrame.Angles(-delta.Y * 0.005, -delta.X * 0.005, 0)
+        end
+    end)
+end
+local function stopFreecam()
+    S.Freecam.on = false
+    if S.Freecam.conn then S.Freecam.conn:Disconnect(); S.Freecam.conn = nil end
+    if S.Freecam.mouseConn then S.Freecam.mouseConn:Disconnect(); S.Freecam.mouseConn = nil end
+    local cam = WS.CurrentCamera
+    if cam and S.Freecam.savedType then
+        cam.CameraType = S.Freecam.savedType
+        if S.Freecam.savedCF then cam.CFrame = S.Freecam.savedCF end
+    end
+end
+
+-- ═════════ ADMIN: ANTI-VOID ═════════
+local function startAntiVoid()
+    S.AntiVoid.on = true
+    if S.AntiVoid.conn then S.AntiVoid.conn:Disconnect() end
+    S.AntiVoid.conn = RunService.Heartbeat:Connect(function()
+        if not S.AntiVoid.on then return end
+        local r = getRoot()
+        if r and r.Position.Y < -500 then
+            if S.SpawnPos then
+                pcall(function() r.CFrame = CFrame.new(S.SpawnPos + Vector3.new(0, 5, 0)) end)
+                pcall(function() r.AssemblyLinearVelocity = Vector3.zero end)
+            end
+        end
+    end)
+end
+local function stopAntiVoid()
+    S.AntiVoid.on = false
+    if S.AntiVoid.conn then S.AntiVoid.conn:Disconnect(); S.AntiVoid.conn = nil end
+end
+
+-- ═════════ ADMIN: CLICK TP ═════════
+local function startClickTP()
+    S.ClickTP.on = true
+    local mouse = LP:GetMouse()
+    S.ClickTP.conn = mouse.Button1Down:Connect(function()
+        if not S.ClickTP.on then return end
+        local ok2, focus = pcall(function() return UIS:GetFocusedTextBox() end)
+        if ok2 and focus then return end
+        local target = mouse.Hit
+        if target then
+            local r = getRoot()
+            if r then
+                pcall(function() r.CFrame = target + Vector3.new(0, 3, 0) end)
+                pcall(function() r.AssemblyLinearVelocity = Vector3.zero end)
+                sound(SFX.tp)
+            end
+        end
+    end)
+end
+local function stopClickTP()
+    S.ClickTP.on = false
+    if S.ClickTP.conn then S.ClickTP.conn:Disconnect(); S.ClickTP.conn = nil end
+end
+
+-- ═════════ ADMIN: SPECTATE ═════════
+local function startSpectate(targetPlayer)
+    if not targetPlayer or not targetPlayer.Character then return end
+    local hum = targetPlayer.Character:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    S.Spectate.on = true
+    S.Spectate.target = targetPlayer
+    local cam = WS.CurrentCamera
+    if cam then
+        cam.CameraSubject = hum
+        cam.CameraType = Enum.CameraType.Custom
+    end
+end
+local function stopSpectate()
+    S.Spectate.on = false
+    S.Spectate.target = nil
+    local cam = WS.CurrentCamera
+    local hum = getHum()
+    if cam and hum then
+        cam.CameraSubject = hum
+        cam.CameraType = Enum.CameraType.Custom
+    end
+end
+
+-- ═════════ ADMIN: ANTI-RAGDOLL ═════════
+local function startAntiRagdoll()
+    S.AntiRagdoll.on = true
+    if S.AntiRagdoll.conn then S.AntiRagdoll.conn:Disconnect() end
+    S.AntiRagdoll.conn = RunService.Heartbeat:Connect(function()
+        if not S.AntiRagdoll.on then return end
+        local hum = getHum()
+        if hum then
+            if hum.PlatformStand then
+                pcall(function() hum.PlatformStand = false end)
+            end
+            pcall(function()
+                local state = hum:GetState()
+                if state == Enum.HumanoidStateType.Physics or state == Enum.HumanoidStateType.Ragdoll then
+                    hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+                end
+            end)
+        end
+    end)
+end
+local function stopAntiRagdoll()
+    S.AntiRagdoll.on = false
+    if S.AntiRagdoll.conn then S.AntiRagdoll.conn:Disconnect(); S.AntiRagdoll.conn = nil end
+end
+
+-- ═════════ ADMIN: CHAR SCALE ═════════
+local function applyCharScale()
+    local ch = LP.Character
+    if not ch then return end
+    local hum = ch:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    local scale = S.CharScale.val
+    pcall(function() hum.BodyHeightScale.Value = scale end)
+    pcall(function() hum.BodyWidthScale.Value = scale end)
+    pcall(function() hum.BodyDepthScale.Value = scale end)
+    pcall(function() hum.HeadScale.Value = scale end)
+end
+local function startCharScale()
+    S.CharScale.on = true
+    applyCharScale()
+    if S.CharScale.conn then S.CharScale.conn:Disconnect() end
+    S.CharScale.conn = RunService.Heartbeat:Connect(function()
+        if S.CharScale.on then applyCharScale() end
+    end)
+end
+local function stopCharScale()
+    S.CharScale.on = false
+    if S.CharScale.conn then S.CharScale.conn:Disconnect(); S.CharScale.conn = nil end
+    S.CharScale.val = 1
+    applyCharScale()
+end
+
+-- ═════════ ADMIN: TP TO PLAYER ═════════
+local function tpToPlayer(plr)
+    if not plr or not plr.Character then return end
+    local theirRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not theirRoot then return end
+    local r = getRoot()
+    if not r then return end
+    pcall(function()
+        r.CFrame = theirRoot.CFrame + Vector3.new(0, 0, 3)
+        r.AssemblyLinearVelocity = Vector3.zero
+    end)
+    sound(SFX.tp)
+    log("🚀 TP → "..plr.DisplayName, C.cyan)
+end
+
+-- ═════════ ADMIN: FLING ═════════
+local function flingPlayers()
+    local myChar = LP.Character
+    if not myChar then return end
+    local myRoot = myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return end
+    local count = 0
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and plr.Character then
+            local theirRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+            if theirRoot and (theirRoot.Position - myRoot.Position).Magnitude < 30 then
+                pcall(function()
+                    theirRoot.AssemblyLinearVelocity = Vector3.new(math.random(-1, 1) * 1500, 1500, math.random(-1, 1) * 1500)
+                end)
+                count = count + 1
+            end
+        end
+    end
+    log(("fling %d игроков"):format(count), count > 0 and C.green or C.gold)
 end
 
 local function getVIM() local ok2, v = pcall(function() return game:GetService("VirtualInputManager") end) return ok2 and v or nil end
@@ -451,6 +798,8 @@ LP.CharacterAdded:Connect(function()
     task.wait(0.6)
     if S.God then startGod() end
     if not S.SpawnPos then autoSpawn() end
+    if S.Invisible.on then task.wait(0.3); applyInvisible() end
+    if S.CharScale.on then task.wait(0.3); applyCharScale() end
 end)
 task.delay(1, function()
     if S.God then startGod() end
@@ -633,7 +982,6 @@ local function onEggAncestryChange(obj, newParent)
     local name = obj.Name or "?"
     local myChar = LP.Character
     local myBP = getBP()
-
     if newParent and myChar and (newParent == myChar or newParent:IsDescendantOf(myChar)) then
         eggWatches[obj] = nil
         local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
@@ -659,18 +1007,12 @@ local function onEggAncestryChange(obj, newParent)
             near = dist <= S.PickupRadius
         end
         local eRecent = (tick() - S._ePressedAt < 1.5)
-
         eggWatches[obj] = nil
         local c = eggConns[obj]; if c then pcall(function() c:Disconnect() end) end
         eggConns[obj] = nil; eggLastPos[obj] = nil
-
-        if near then
-            triggerPickup(name, ("ancestry.near%s"):format(distText))
-        elseif eRecent then
-            triggerPickup(name, "ancestry.afterE")
-        else
-            S.ScanStats.ignoredCount = S.ScanStats.ignoredCount + 1
-        end
+        if near then triggerPickup(name, ("ancestry.near%s"):format(distText))
+        elseif eRecent then triggerPickup(name, "ancestry.afterE")
+        else S.ScanStats.ignoredCount = S.ScanStats.ignoredCount + 1 end
     end
 end
 
@@ -739,7 +1081,6 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
             if p and p.Enabled and not table.find(prompts, p) then table.insert(prompts, p) end
         end
     end)
-
     if #prompts == 0 then
         pcall(function()
             for _, d in ipairs(o:GetDescendants()) do
@@ -751,7 +1092,6 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
         task.wait(0.4)
         return true, "click"
     end
-
     for idx, prompt in ipairs(prompts) do
         if not prompt.Parent or not prompt.Enabled then continue end
         local target = prompt.Parent
@@ -772,12 +1112,10 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
             end
         end
         local holdDur = math.clamp(prompt.HoldDuration or 0.5, 0.1, S.MaxHoldDuration)
-
         if API.fireproximityprompt then
             pcall(function() fireproximityprompt(prompt) end)
             task.wait(0.4)
         end
-
         pcall(function() prompt:InputHoldBegin() end)
         local vim = getVIM()
         local eDown = false
@@ -805,17 +1143,13 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     if not getRoot() then return false end
     if not S.SpawnPos then autoSpawn() end
     if not S.SpawnPos then notify("Спавн не задан — жми 📍", C.gold); return false end
-
     S.ScanStats.grabAttempt = S.ScanStats.grabAttempt + 1
     sound(SFX.tp)
-
     local grabPos = item.pos + Vector3.new(0, 2, 0)
     tpTo(grabPos)
     task.wait(0.05)
-
     local okG, why = grabAndVerify(item.obj, holdBarFrame, holdBarFill)
     task.wait(0.3)
-
     local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
     if okG then
         S.Total = S.Total + 1; S.SessionTaken = S.SessionTaken + 1
@@ -869,13 +1203,22 @@ task.spawn(function()
         local posTxt = "?"
         local r = getRoot()
         if r then posTxt = ("%.0f,%.0f"):format(r.Position.X, r.Position.Z) end
-        updateDiag(('<font color="#%s">GW:%s</font> TP:#%d | 📍%s | 👤%s\n🖐%d 🎒%d | 📋%d obj\n<font color="#a0a0b8">last: %s</font>'):format(
+        local adminFlags = ""
+        if S.Noclip.on then adminFlags = adminFlags.."NC " end
+        if S.Invisible.on then adminFlags = adminFlags.."INV " end
+        if S.Fullbright.on then adminFlags = adminFlags.."FB " end
+        if S.Freecam.on then adminFlags = adminFlags.."FC " end
+        if S.Fly.on then adminFlags = adminFlags.."FLY " end
+        if S.ESPPlayers.on then adminFlags = adminFlags.."ESP " end
+        if adminFlags == "" then adminFlags = "—" end
+        updateDiag(('<font color="#%s">GW:%s</font> TP:#%d | 📍%s | 👤%s\n🖐%d 🎒%d | 📋%d obj | <font color="#facc15">%s</font>\n<font color="#a0a0b8">last: %s</font>'):format(
             S.GlobalWatch and "34c759" or "ef4444",
             S.GlobalWatch and "ON" or "OFF",
             S.TPCount,
             spawnTxt, posTxt,
             #toolsInChar, #toolsInBP,
             #S.Items,
+            adminFlags,
             S._lastEventText or "—"
         ))
     end
@@ -949,7 +1292,7 @@ local function hideLoadOverlay()
     end)
 end
 
-local WIN_W, WIN_H = 480, 740
+local WIN_W, WIN_H = 480, 760
 local COLL_W, COLL_H = 280, 54
 
 local win = mk("Frame", { Size = UDim2.new(0, WIN_W, 0, WIN_H),
@@ -976,7 +1319,7 @@ local titleL = mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDi
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v50", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v51", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -1002,6 +1345,8 @@ round(progBg, 2)
 local progressBar = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.green, BorderSizePixel = 0, ZIndex = 4 }, progBg)
 round(progressBar, 2); gradTri(progressBar, C.green, C.cyan, C.accent, 0)
 
+-- Tabs (3 теперь)
+local TAB_COUNT = 3
 local tabBar = mk("Frame", { Size = UDim2.new(1, -20, 0, 36), Position = UDim2.new(0, 10, 0, 64),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
 round(tabBar, 10); stroke(tabBar, C.border, 1, 0.4); pad(tabBar, 4)
@@ -1033,11 +1378,11 @@ local function switchTab(name)
 end
 
 local function addTab(name, label, icon)
-    local btn = mk("TextButton", { Size = UDim2.new(1/2, -2, 1, 0),
+    local btn = mk("TextButton", { Size = UDim2.new(1/TAB_COUNT, -3, 1, 0),
         BackgroundColor3 = C.card2, BorderSizePixel = 0,
         Text = (icon or "").." "..label, TextColor3 = C.text2,
-        Font = Enum.Font.GothamBold, TextSize = 11, AutoButtonColor = false, Active = true, ZIndex = 3 }, tabBar)
-    round(btn, 7)
+        Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true, ZIndex = 3 }, tabBar)
+    round(btn, 6)
     btn.MouseButton1Click:Connect(function() switchTab(name) end)
     tabButtons[name] = btn
     local sf = makeScroll(); tabFrames[name] = sf
@@ -1045,7 +1390,8 @@ local function addTab(name, label, icon)
 end
 
 local tabFarm = addTab("farm", "Фарм", "🔍")
-local tabSettings = addTab("settings", "Настройки", "⚙")
+local tabAdmin = addTab("admin", "Админ", "👑")
+local tabSettings = addTab("settings", "Настр", "⚙")
 
 setMinimized = function(v)
     S.Minimized = v
@@ -1219,10 +1565,15 @@ function log(msg, color)
         end)
     end
     print("[Kaisar] "..tostring(msg))
+    -- дублируем важное в warn (видно в F9 консоли Roblox)
+    if color == C.red or color == C.orange or color == C.gold then
+        pcall(function() warn("[Kaisar] "..tostring(msg)) end)
+    end
 end
 
 local updItemList, updateStatusBadge, updSpawnBadge
 
+-- ═════════ FARM TAB ═════════
 local ord = 1
 section(tabFarm, "Спавн", "🏠", ord, C.accent); ord = ord + 1
 local spawnBadge = badge(tabFarm, "📍 не задан", C.dim, ord); ord = ord + 1
@@ -1401,100 +1752,106 @@ logLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,80), BackgroundColor3 = C.bgDe
     TextWrapped = true, RichText = true, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
 round(logLbl, 8); stroke(logLbl, C.border, 1, 0.5); pad(logLbl, 6)
 
--- SETTINGS
-ord = 1
-section(tabSettings, "Скорость", "⚡", ord, C.gold); ord = ord + 1
-toggle(tabSettings, "Speedhack", S.Speed.on, function(on) setSpeed(on, (speedSlider and speedSlider.Value) or S.Speed.val); saveCfg() end, ord); ord = ord + 1
-local speedSlider = slider(tabSettings, "WalkSpeed", 16, 1000, S.Speed.val, function(v) S.Speed.val = math.floor(v); if S.Speed.on then setSpeed(true, S.Speed.val) end; saveCfg() end, ord); ord = ord + 1
+-- ═════════ ADMIN TAB ═════════
+local admOrd = 1
 
-section(tabSettings, "Прыжок", "🦘", ord, C.cyan); ord = ord + 1
-toggle(tabSettings, "Jumphack", S.Jump.on, function(on) setJump(on, (jumpSlider and jumpSlider.Value) or S.Jump.val); saveCfg() end, ord); ord = ord + 1
-local jumpSlider = slider(tabSettings, "JumpPower", 50, 1000, S.Jump.val, function(v) S.Jump.val = math.floor(v); if S.Jump.on then setJump(true, S.Jump.val) end; saveCfg() end, ord); ord = ord + 1
+-- Невидимость
+section(tabAdmin, "Невидимость", "👻", admOrd, C.cyan); admOrd = admOrd + 1
+local noclipToggle = toggle(tabAdmin, "Noclip [F2] — сквозь стены", S.Noclip.on, function(on)
+    S.Noclip.on = on
+    if on then startNoclip() else stopNoclip() end
+    log(on and "Noclip ON" or "Noclip OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
+local invisToggle = toggle(tabAdmin, "Invisible [F7] — невидимка", S.Invisible.on, function(on)
+    S.Invisible.on = on
+    if on then startInvisible() else stopInvisible() end
+    log(on and "Invisible ON" or "Invisible OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
 
--- ═════════ FLY ═════════
-section(tabSettings, "Полёт", "🕊", ord, C.cyan); ord = ord + 1
-local flyToggle
-flyToggle = toggle(tabSettings, "Fly mode [F6]", S.Fly.on, function(on)
-    S.Fly.on = on; saveCfg()
-    if on then startFly() else stopFly() end
-    log(on and "🕊 Fly ON" or "🕊 Fly OFF", on and C.green or C.gold)
-end, ord); ord = ord + 1
-slider(tabSettings, "Fly speed (studs/s)", 10, 500, S.Fly.speed, function(v)
-    S.Fly.speed = math.floor(v); saveCfg()
-end, ord); ord = ord + 1
-badge(tabSettings, "WASD · Space↑ · Shift↓ · F6 toggle", C.dim, ord, 22); ord = ord + 1
+-- Освещение
+section(tabAdmin, "Освещение", "💡", admOrd, C.gold); admOrd = admOrd + 1
+local fbToggle = toggle(tabAdmin, "Fullbright [F10]", S.Fullbright.on, function(on)
+    S.Fullbright.on = on
+    if on then startFullbright() else stopFullbright() end
+    log(on and "Fullbright ON" or "Fullbright OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
+toggle(tabAdmin, "Anti-Void — не падать в пустоту", S.AntiVoid.on, function(on)
+    S.AntiVoid.on = on
+    if on then startAntiVoid() else stopAntiVoid() end
+    log(on and "Anti-Void ON" or "Anti-Void OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
 
-section(tabSettings, "Здоровье", "❤", ord, C.red); ord = ord + 1
-toggle(tabSettings, "Godmode", S.God, function(on) S.God = on; saveCfg(); if on then startGod() else stopGod() end end, ord); ord = ord + 1
+-- Камера
+section(tabAdmin, "Камера", "🎥", admOrd, C.accent); admOrd = admOrd + 1
+local fcToggle = toggle(tabAdmin, "Freecam [F11] — WASD/Space/Shift", S.Freecam.on, function(on)
+    S.Freecam.on = on
+    if on then startFreecam() else stopFreecam() end
+    log(on and "Freecam ON" or "Freecam OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
+local clickTPToggle = toggle(tabAdmin, "Click TP — клик = телепорт", S.ClickTP.on, function(on)
+    S.ClickTP.on = on
+    if on then startClickTP() else stopClickTP() end
+    log(on and "Click TP ON" or "Click TP OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
 
-section(tabSettings, "Утилиты", "🛡", ord, C.accent); ord = ord + 1
-toggle(tabSettings, "AFK-мод", S.AFK, function(on) S.AFK = on; saveCfg(); if on then startAFK() else stopAFK() end end, ord); ord = ord + 1
+-- Игроки
+section(tabAdmin, "Игроки", "👥", admOrd, C.neon); admOrd = admOrd + 1
+local espPlayersToggle = toggle(tabAdmin, "ESP Players [F8] — подсветка игроков", S.ESPPlayers.on, function(on)
+    S.ESPPlayers.on = on
+    if on then startPlayerESP() else stopPlayerESP() end
+    log(on and "ESP Players ON" or "ESP Players OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
 
-button(tabSettings, "🧹 Сброс прогресса", C.red, function()
-    S.Progress = {}; saveProg(); updItemList(); updateStatusBadge(); notify("Прогресс сброшен", C.red)
-end, ord); ord = ord + 1
-badge(tabSettings, ("Executor: "..executorName()):sub(1, 40), C.dim, ord, 22)
+local playersScroll = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,140), BackgroundColor3 = C.bgDeep,
+    BorderSizePixel = 0, CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
+    ScrollBarImageColor3 = C.accent, LayoutOrder = admOrd, ZIndex = 3 }, tabAdmin)
+round(playersScroll, 8); stroke(playersScroll, C.border, 1, 0.5); pad(playersScroll, 5)
+pcall(function() playersScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, playersScroll)
+admOrd = admOrd + 1
 
-UIS.InputBegan:Connect(function(i, gp)
-    if gp then return end
-    if i.KeyCode == Enum.KeyCode.F1 then pcall(function() setMinimized(not S.Minimized) end) end
-    if i.KeyCode == Enum.KeyCode.F3 then pcall(doScan) end
-    if i.KeyCode == Enum.KeyCode.F4 then pcall(function() switchTab("farm") end) end
-    if i.KeyCode == Enum.KeyCode.F5 then pcall(function() switchTab("settings") end) end
-    if i.KeyCode == Enum.KeyCode.F6 then pcall(function()
-        if flyToggle and flyToggle.Set then
-            flyToggle.Set(not flyToggle.Value)
-        else
-            S.Fly.on = not S.Fly.on; saveCfg()
-            if S.Fly.on then startFly() else stopFly() end
-        end
-    end) end
-    if i.KeyCode == Enum.KeyCode.L then pcall(function()
-        if not S.SpawnPos then autoSpawn() end
-        if not S.SpawnPos then notify("Спавн не задан — жми 📍", C.gold); return end
-        if forceTPSpawn(false, false, "L-key") then log("⌨ L → спавн", C.cyan) end
-    end) end
-end)
-
-if S.Speed.on then task.delay(0.3, function() setSpeed(true, S.Speed.val) end) end
-if S.Jump.on then task.delay(0.3, function() setJump(true, S.Jump.val) end) end
-if S.Fly.on then task.delay(0.3, function() startFly() end) end
-
-win.Size = UDim2.new(0, 0, 0, 0)
-tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-    {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
-
-switchTab("farm"); updItemList(); updateStatusBadge()
-notify("Kaisar v50+Fly · diff polling + fly", C.green)
-
-task.spawn(function()
-    task.wait(0.5)
-    if not S.SpawnPos then
-        if autoSpawn() then pcall(updSpawnBadge) else log("⚠ SpawnLocation не найден — 📍 вручную", C.gold) end
-    else
-        pcall(updSpawnBadge)
+local function refreshPlayerList()
+    for _, c in ipairs(playersScroll:GetChildren()) do
+        if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
     end
-
-    task.wait(0.5)
-    pcall(function()
-        showLoadOverlay(); S.ScanStats._scanStart = tick()
-        local n = scanAllProgressive(function(i, total, found) updateLoadProgress(i, total, found) end)
-        hideLoadOverlay(); updItemList(); updateStatusBadge()
-        watchAllItems()
-    end)
-
-    startCharDiffPoll()
-    startBackpackDiffPoll()
-    startEquippedWatcher()
-    startCharChildAdded()
-    startEggPolling()
-    startEKeyWatcher()
-
-    log("⚡ 6 каналов: diff.Character · diff.Backpack · Equipped · CharChildAdded · Ancestry · E-key", C.green)
-    log("🕊 Fly mode: WASD · Space↑ · Shift↓ · F6 toggle", C.cyan)
-end)
-
-end)
-
-if ok then print("[Kaisar Lite v50+Fly] ✓ OK")
-else warn("[Kaisar Lite v50+Fly] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
+    local list = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then table.insert(list, plr) end
+    end
+    if #list == 0 then
+        local e = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.card2, BorderSizePixel = 0, ZIndex = 4 }, playersScroll)
+        round(e, 5)
+        mk("TextLabel", { Size = UDim2.new(1,-12,1,0), Position = UDim2.new(0,8,0,0),
+            BackgroundTransparency = 1, Text = "других игроков нет",
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 10,
+            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5 }, e)
+        return
+    end
+    for i, plr in ipairs(list) do
+        local row = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.card2, BorderSizePixel = 0, ZIndex = 4 }, playersScroll)
+        round(row, 5)
+        mk("TextLabel", { Size = UDim2.new(1,-160,0,14), Position = UDim2.new(0,8,0,2),
+            BackgroundTransparency = 1, Text = plr.DisplayName or plr.Name,
+            TextColor3 = C.text, Font = Enum.Font.GothamBold, TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
+        local distTxt = "?"
+        if plr.Character then
+            local pr = plr.Character:FindFirstChild("HumanoidRootPart")
+            local mr = getRoot()
+            if pr and mr then
+                distTxt = ("%.0fm"):format((pr.Position - mr.Position).Magnitude)
+            end
+        end
+        mk("TextLabel", { Size = UDim2.new(1,-160,0,10), Position = UDim2.new(0,8,0,15),
+            BackgroundTransparency = 1, Text = ("@"..plr.Name.." · "..distTxt),
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5 }, row)
+        local tpB = mk("TextButton", { Size = UDim2.new(0,46,0,20), Position = UDim2.new(1,-112,0.5,-10),
+            BackgroundColor3 = C.cyan, BackgroundTransparency = 0.8, BorderSizePixel = 0, Text = "TP",
+            TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
+            AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
+        round(tpB, 4); stroke(tpB, C.cyan, 1, 0.3)
+        tpB.MouseButton1Click:Connect(function() pcall(function() tpToPlayer(plr) end) end)
+        local specB = mk("TextButton", { Size = UDim2.new(0,58,0,20), Position = UDim2.new(1,-64,0.5,-10),
+            BackgroundColor3 = C.accent, BackgroundTransparency = 0.8, BorderSizePixel = 0, Text = "Spec",
+            TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9
