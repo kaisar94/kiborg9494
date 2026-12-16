@@ -1854,4 +1854,169 @@ local function refreshPlayerList()
         tpB.MouseButton1Click:Connect(function() pcall(function() tpToPlayer(plr) end) end)
         local specB = mk("TextButton", { Size = UDim2.new(0,58,0,20), Position = UDim2.new(1,-64,0.5,-10),
             BackgroundColor3 = C.accent, BackgroundTransparency = 0.8, BorderSizePixel = 0, Text = "Spec",
-            TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9
+            TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
+            AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
+        round(specB, 4); stroke(specB, C.accent, 1, 0.3)
+        specB.MouseButton1Click:Connect(function()
+            pcall(function()
+                if S.Spectate.target == plr then
+                    stopSpectate()
+                    notify("Spectate off", C.gold)
+                else
+                    startSpectate(plr)
+                    notify("Spectate → "..plr.DisplayName, C.cyan)
+                end
+            end)
+        end)
+    end
+end
+refreshPlayerList()
+task.spawn(function()
+    while true do
+        task.wait(3)
+        if gui and gui.Parent then
+            pcall(refreshPlayerList)
+        else break end
+    end
+end)
+
+button(tabAdmin, "🔄 Fling игроков рядом (радиус 30)", C.orange, function()
+    flingPlayers()
+end, admOrd); admOrd = admOrd + 1
+
+-- Персонаж
+section(tabAdmin, "Персонаж", "🧍", admOrd, C.green); admOrd = admOrd + 1
+slider(tabAdmin, "Размер персонажа (0.5 - 5)", 0.5, 5, S.CharScale.val, function(v)
+    S.CharScale.val = v
+    if S.CharScale.on then applyCharScale() end
+end, admOrd, 2); admOrd = admOrd + 1
+local scaleToggle = toggle(tabAdmin, "Активный Scale", S.CharScale.on, function(on)
+    S.CharScale.on = on
+    if on then startCharScale() else stopCharScale() end
+    log(on and "CharScale ON" or "CharScale OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
+toggle(tabAdmin, "Anti-Ragdoll — не падать", S.AntiRagdoll.on, function(on)
+    S.AntiRagdoll.on = on
+    if on then startAntiRagdoll() else stopAntiRagdoll() end
+    log(on and "Anti-Ragdoll ON" or "Anti-Ragdoll OFF", on and C.green or C.gold)
+end, admOrd); admOrd = admOrd + 1
+
+-- Хоткеи инфо
+section(tabAdmin, "Хоткеи", "⌨", admOrd, C.dim); admOrd = admOrd + 1
+badge(tabAdmin, "F2 Noclip · F6 Fly · F7 Invisible · F8 ESP · F10 Fullbright · F11 Freecam", C.dim, admOrd, 22); admOrd = admOrd + 1
+
+-- ═════════ SETTINGS TAB ═════════
+local setOrd = 1
+section(tabSettings, "Скорость", "⚡", setOrd, C.gold); setOrd = setOrd + 1
+toggle(tabSettings, "Speedhack", S.Speed.on, function(on) setSpeed(on, (speedSlider and speedSlider.Value) or S.Speed.val); saveCfg() end, setOrd); setOrd = setOrd + 1
+local speedSlider = slider(tabSettings, "WalkSpeed", 16, 1000, S.Speed.val, function(v) S.Speed.val = math.floor(v); if S.Speed.on then setSpeed(true, S.Speed.val) end; saveCfg() end, setOrd); setOrd = setOrd + 1
+
+section(tabSettings, "Прыжок", "🦘", setOrd, C.cyan); setOrd = setOrd + 1
+toggle(tabSettings, "Jumphack", S.Jump.on, function(on) setJump(on, (jumpSlider and jumpSlider.Value) or S.Jump.val); saveCfg() end, setOrd); setOrd = setOrd + 1
+local jumpSlider = slider(tabSettings, "JumpPower", 50, 1000, S.Jump.val, function(v) S.Jump.val = math.floor(v); if S.Jump.on then setJump(true, S.Jump.val) end; saveCfg() end, setOrd); setOrd = setOrd + 1
+
+section(tabSettings, "Полёт", "🕊", setOrd, C.cyan); setOrd = setOrd + 1
+local flyToggle
+flyToggle = toggle(tabSettings, "Fly mode [F6]", S.Fly.on, function(on)
+    S.Fly.on = on; saveCfg()
+    if on then startFly() else stopFly() end
+    log(on and "🕊 Fly ON" or "🕊 Fly OFF", on and C.green or C.gold)
+end, setOrd); setOrd = setOrd + 1
+slider(tabSettings, "Fly speed (studs/s)", 10, 500, S.Fly.speed, function(v)
+    S.Fly.speed = math.floor(v); saveCfg()
+end, setOrd); setOrd = setOrd + 1
+badge(tabSettings, "WASD · Space↑ · Shift↓ · F6 toggle", C.dim, setOrd, 22); setOrd = setOrd + 1
+
+section(tabSettings, "Здоровье", "❤", setOrd, C.red); setOrd = setOrd + 1
+toggle(tabSettings, "Godmode", S.God, function(on) S.God = on; saveCfg(); if on then startGod() else stopGod() end end, setOrd); setOrd = setOrd + 1
+
+section(tabSettings, "Утилиты", "🛡", setOrd, C.accent); setOrd = setOrd + 1
+toggle(tabSettings, "AFK-мод", S.AFK, function(on) S.AFK = on; saveCfg(); if on then startAFK() else stopAFK() end end, setOrd); setOrd = setOrd + 1
+
+button(tabSettings, "🧹 Сброс прогресса", C.red, function()
+    S.Progress = {}; saveProg(); updItemList(); updateStatusBadge(); notify("Прогресс сброшен", C.red)
+end, setOrd); setOrd = setOrd + 1
+badge(tabSettings, ("Executor: "..executorName()):sub(1, 40), C.dim, setOrd, 22)
+
+-- ═════════ HOTKEYS ═════════
+UIS.InputBegan:Connect(function(i, gp)
+    if gp then return end
+    if i.KeyCode == Enum.KeyCode.F1 then pcall(function() setMinimized(not S.Minimized) end) end
+    if i.KeyCode == Enum.KeyCode.F2 then pcall(function()
+        if S.Noclip.on then stopNoclip(); if noclipToggle then noclipToggle.Set(false, false) end
+        else startNoclip(); if noclipToggle then noclipToggle.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F3 then pcall(doScan) end
+    if i.KeyCode == Enum.KeyCode.F4 then pcall(function() switchTab("farm") end) end
+    if i.KeyCode == Enum.KeyCode.F5 then pcall(function() switchTab("settings") end) end
+    if i.KeyCode == Enum.KeyCode.F6 then pcall(function()
+        S.Fly.on = not S.Fly.on; saveCfg()
+        if S.Fly.on then startFly() else stopFly() end
+        if flyToggle and flyToggle.Set then flyToggle.Set(S.Fly.on, false) end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F7 then pcall(function()
+        if S.Invisible.on then stopInvisible(); if invisToggle then invisToggle.Set(false, false) end
+        else startInvisible(); if invisToggle then invisToggle.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F8 then pcall(function()
+        if S.ESPPlayers.on then stopPlayerESP(); if espPlayersToggle then espPlayersToggle.Set(false, false) end
+        else startPlayerESP(); if espPlayersToggle then espPlayersToggle.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F10 then pcall(function()
+        if S.Fullbright.on then stopFullbright(); if fbToggle then fbToggle.Set(false, false) end
+        else startFullbright(); if fbToggle then fbToggle.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F11 then pcall(function()
+        if S.Freecam.on then stopFreecam(); if fcToggle then fcToggle.Set(false, false) end
+        else startFreecam(); if fcToggle then fcToggle.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.L then pcall(function()
+        if not S.SpawnPos then autoSpawn() end
+        if not S.SpawnPos then notify("Спавн не задан — жми 📍", C.gold); return end
+        if forceTPSpawn(false, false, "L-key") then log("⌨ L → спавн", C.cyan) end
+    end) end
+end)
+
+if S.Speed.on then task.delay(0.3, function() setSpeed(true, S.Speed.val) end) end
+if S.Jump.on then task.delay(0.3, function() setJump(true, S.Jump.val) end) end
+if S.Fly.on then task.delay(0.3, function() startFly() end) end
+
+win.Size = UDim2.new(0, 0, 0, 0)
+tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+    {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
+
+switchTab("farm"); updItemList(); updateStatusBadge()
+notify("Kaisar v51 · Farm + Admin + Fly", C.green)
+
+task.spawn(function()
+    task.wait(0.5)
+    if not S.SpawnPos then
+        if autoSpawn() then pcall(updSpawnBadge) else log("⚠ SpawnLocation не найден — 📍 вручную", C.gold) end
+    else
+        pcall(updSpawnBadge)
+    end
+
+    task.wait(0.5)
+    pcall(function()
+        showLoadOverlay(); S.ScanStats._scanStart = tick()
+        local n = scanAllProgressive(function(i, total, found) updateLoadProgress(i, total, found) end)
+        hideLoadOverlay(); updItemList(); updateStatusBadge()
+        watchAllItems()
+    end)
+
+    startCharDiffPoll()
+    startBackpackDiffPoll()
+    startEquippedWatcher()
+    startCharChildAdded()
+    startEggPolling()
+    startEKeyWatcher()
+
+    log("⚡ 6 каналов детекта активны", C.green)
+    log("👑 Admin tab: Noclip, Invisible, Fullbright, Freecam, ESP, Spectate, Anti-void, Fly", C.gold)
+    log("🕊 Fly: WASD · Space↑ · Shift↓ · F6 toggle", C.cyan)
+end)
+
+end)
+
+if ok then print("[Kaisar Lite v51] ✓ OK")
+else warn("[Kaisar Lite v51] FATAL: " .. tostring(err)); if debug and debug.traceback then warn(debug.traceback()) end end
