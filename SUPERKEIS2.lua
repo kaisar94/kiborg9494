@@ -1,5 +1,6 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v52 — anti-detect + smooth TP + scan v2 + watcher v2 + GUI v2
+-- Kaisar Lite v52.1 — anti-detect + smooth TP + scan v2 + watcher v2 + GUI v2
+-- FIX: Humanoid.EquippedTool removed from Roblox API -> Character.ChildAdded
 -- P0: re-inject guard, conn registry, spcall logging, S.Total init
 -- P0: string obf (XOR), jitter on TP/prompt, watcher phase split
 -- P1: smooth TP (eased), health check, prompt verify, TouchInterest fallback
@@ -66,7 +67,6 @@ local ok, err = pcall(function()
 
 -- ═══════════ STATE ═══════════
 local S = {
-    -- core
     Speed={on=false, val=100}, Jump={on=false, val=300},
     God=false, AFK=true, afkThread=nil,
     Fly={on=false, speed=50},
@@ -76,28 +76,21 @@ local S = {
     AntiVoid={on=false}, ClickTP={on=false}, Spectate={on=false, target=nil},
     AntiRagdoll={on=false}, CharScale={on=false, val=1},
     SpawnPos=nil,
-    -- scan / list
     Items={}, Selected={}, ScanRange=5e8,
     PickupRadius=50, IncludeModels=false, IncludeParts=false,
     ListQuery="", ListFilter="all",
-    -- watchers
     GlobalWatch=true,
-    -- stats
     Total=0, SessionTaken=0, TPCount=0,
     Progress={},
-    -- detection
     Det={MinTPInterval=0.05, lastTP=0, PromptCooldown=0.05, lastPrompt=0},
     ScanStats={objects=0, found=0, time=0, tpAttempt=0, tpSuccess=0, tpFail=0,
         grabAttempt=0, grabDestroyed=0, grabHeld=0, grabHoldDuration=0,
         tpBackCount=0, tpWatcherCount=0, globalTPCount=0, eggsWatched=0,
         ignoredCount=0, lastScanProgress=0, lastScanTotal=0, lastScanFound=0,
-        byKind={egg=0, prompt=0, click=0, tool=0, model=0, part=0}},
-    -- profiler
+        byKind={egg=0, prompt=0, click=0, tool=0, model=0, part=0, touch=0}},
     Prof={scanMs=0, tpMs=0, grabMs=0, tpCount=0, grabCount=0, lastScanAt=0},
-    -- connections registry
     _conns={},
     _eggWatches={}, _eggConns={}, _eggLastPos={},
-    -- ui
     Minimized=false, CompactUI=false, ActiveTab="farm",
     WinX=0, WinY=0, WinXSaved=false, WinYSaved=false,
     Debug=true,
@@ -547,8 +540,6 @@ end
 local function startPlayerESP()
     S.ESPPlayers.on = true
     refreshPlayerESP()
-    track("espRefresh", RunService.Heartbeat:Connect(function() end))
-    untrack("espRefresh")
 end
 local function stopPlayerESP()
     S.ESPPlayers.on = false
@@ -734,7 +725,6 @@ local function flingPlayers()
 end
 
 -- ═══════════ SMOOTH TP ═══════════
--- Blocking eased interpolate — 4-5 steps over 50-100ms jittered
 local function smoothTP(targetPos, stepsOverride)
     local r = getRoot(); if not r then return false end
     if not isAlive() then return false end
@@ -903,7 +893,6 @@ local function scanAllProgressive(onProgress)
     local candidates = {}
     local seen = {}
 
-    -- CollectionService fast path
     spcall(function()
         for _, tag in ipairs(CS:GetTags()) do
             for _, o in ipairs(CS:GetTagged(tag)) do
@@ -915,7 +904,6 @@ local function scanAllProgressive(onProgress)
         end
     end)
 
-    -- Full workspace walk (most games don't tag eggs)
     local desc_ok, desc = pcall(function() return WS:GetDescendants() end)
     if desc_ok and desc then
         for _, o in ipairs(desc) do
@@ -996,7 +984,6 @@ local function triggerPickup(name, channel)
 end
 
 -- ═══════════ UNIFIED WATCHER (v2) ═══════════
--- One loop, 30Hz — checks char tools + backpack tools. Char check is 2x faster.
 task.spawn(function()
     local charKnown, bpKnown = {}, {}
     local tickIdx = 0
@@ -1027,19 +1014,30 @@ task.spawn(function()
     end
 end)
 
--- ═══════════ EQUIPPED WATCHER ═══════════
+-- ═══════════ EQUIPPED WATCHER (v52.1 fix) ═══════════
+-- Humanoid.EquippedTool removed from Roblox API (2023).
+-- Use Character.ChildAdded with Tool filter.
 local function startEquippedWatcher()
+    local charConn = nil
     local function attach(ch)
+        if charConn then spcall(function() charConn:Disconnect() end) end
+        charConn = nil
         if not ch then return end
-        local h = ch:FindFirstChildOfClass("Humanoid")
-        if not h then return end
-        h.EquippedTool:Connect(function(tool)
-            if not tool or not tool:IsA("Tool") then return end
-            triggerPickup(tool.Name, "EquippedTool")
+        charConn = ch.ChildAdded:Connect(function(c)
+            if c:IsA("Tool") then
+                task.spawn(function()
+                    triggerPickup(c.Name, "char.Tool.added")
+                end)
+            end
         end)
     end
     if LP.Character then attach(LP.Character) end
-    LP.CharacterAdded:Connect(function(ch) task.wait(0.3); attach(ch) end)
+    track("equippedWatcher_charAdded", LP.CharacterAdded:Connect(function(ch)
+        task.defer(function()
+            task.wait(0.1)
+            attach(ch)
+        end)
+    end))
 end
 startEquippedWatcher()
 
@@ -1131,7 +1129,6 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
     local t0 = tick()
     S.Prof.grabCount = S.Prof.grabCount + 1
 
-    -- Collect prompts
     local prompts = {}
     spcall(function()
         for _, d in ipairs(o:GetDescendants()) do
@@ -1168,14 +1165,12 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
             S.ScanStats.grabHoldDuration = holdDur
             local activated = false
 
-            -- Path A: fireproximityprompt (fastest, no hold)
             if API.fireproximityprompt then
                 spcall(function() fireproximityprompt(prompt) end)
                 task.wait(0.25)
                 if not prompt.Parent or not prompt.Enabled then activated = true end
             end
 
-            -- Path B: prompt InputHoldBegin/End (no VIM)
             if not activated and prompt.Parent and prompt.Enabled then
                 spcall(function() prompt:InputHoldBegin() end)
                 if holdBarFrame and holdBarFill then
@@ -1194,8 +1189,6 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
                 task.wait(0.15)
                 if activated then break end
             end
-
-            if activated then break end
         end
         if #prompts > 0 then
             S.Prof.grabMs = S.Prof.grabMs * 0.9 + (tick() - t0) * 1000 * 0.1
@@ -1203,7 +1196,6 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
         end
     end
 
-    -- Path C: ClickDetector
     local clicks = {}
     spcall(function()
         for _, d in ipairs(o:GetDescendants()) do
@@ -1219,7 +1211,6 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
         return true, "click"
     end
 
-    -- Path D: TouchInterest (touch-based pickups)
     if API.firetouchinterest then
         local myChar = LP.Character
         if myChar then
@@ -1407,9 +1398,7 @@ local function updateLoadProgress(i, total, found)
     end)
 end
 local function hideLoadOverlay()
-    spcall(function()
-        loadOverlay.Visible = false
-    end)
+    spcall(function() loadOverlay.Visible = false end)
 end
 
 -- ═══════════ MAIN WINDOW ═══════════
@@ -1425,7 +1414,6 @@ local win = mk("Frame", {
 }, gui)
 round(win, 16); stroke(win, C.border, 1, 0.2)
 
--- Header
 local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C.card,
     BorderSizePixel = 0, ZIndex = 2 }, win)
 round(header, 16)
@@ -1444,7 +1432,7 @@ mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDim2.new(0, 58, 0
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 42, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v52", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v52.1", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -1476,7 +1464,6 @@ local progressBar = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3
     BorderSizePixel = 0, ZIndex = 4 }, progBg)
 round(progressBar, 2); gradTri(progressBar, C.green, C.cyan, C.accent, 0)
 
--- Tabs
 local TAB_COUNT = 3
 local tabBar = mk("Frame", { Size = UDim2.new(1, -20, 0, 36), Position = UDim2.new(0, 10, 0, 64),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
@@ -1834,7 +1821,6 @@ updateStatusBadge = function()
     end
 end
 
--- ─── SEARCH + FILTER ───
 section(tabFarm, "Список (дальние сверху)", "📋", ord, C.gold); ord = ord + 1
 
 local searchBox = mk("TextBox", { Size = UDim2.new(1,0,0,28), BackgroundColor3 = C.bgDeep,
@@ -2104,8 +2090,6 @@ local function refreshPlayerList()
     end
 end
 refreshPlayerList()
-track("playerListRefresh", RunService.Heartbeat:Connect(function() end))
-untrack("playerListRefresh")
 task.spawn(function()
     while true do
         task.wait(3)
@@ -2192,8 +2176,10 @@ toggle(tabSettings, "AFK-мод", S.AFK, function(on)
                 task.wait(200)
             end
         end)
+        _G.__KAISAR_V52._afkThread = S.afkThread
     else
         if S.afkThread then pcall(task.cancel, S.afkThread); S.afkThread = nil end
+        _G.__KAISAR_V52._afkThread = nil
     end
 end, setOrd); setOrd = setOrd + 1
 
@@ -2257,7 +2243,7 @@ win.Size = UDim2.new(0, 0, 0, 0)
 tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
 
-log("Kaisar v52 готов", C.cyan)
+log("Kaisar v52.1 готов", C.cyan)
 log(("executor: %s · writefile: %s · prompt: %s · touch: %s"):format(
     executorName(), tostring(API.writefile), tostring(API.fireproximityprompt), tostring(API.firetouchinterest)),
     C.dim)
@@ -2265,5 +2251,5 @@ log(("executor: %s · writefile: %s · prompt: %s · touch: %s"):format(
 end)  -- end of main pcall
 
 if not ok then
-    warn(PRINT_PREFIX.." v52 boot err: "..tostring(err))
+    warn(PRINT_PREFIX.." v52.1 boot err: "..tostring(err))
 end
