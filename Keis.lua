@@ -1,11 +1,12 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v53.7 — ONLY pickable items in list (egg/prompt/click/touch/tool)
--- CHANGED: scan skips non-pickable; removed IncludeModels/IncludeParts/Grab filter/Grab sort
--- KEPT: customLower, multi-token search, taken/untaken filter, taken_first/last sorts, instant TP on hold-E
+-- Kaisar Lite v53.8 — ONLY pickup ProximityPrompts (filter by ActionText)
+-- CHANGED: detectKind matches only ProximityPrompt with pickup-like ActionText
+-- REMOVED: egg / click / touch / tool kinds, byKind stats, non-pickup prompts
+-- KEPT: customLower, multi-token search, taken/untaken filter, instant TP on hold-E
 
 -- ═══════════ RE-INJECT GUARD ═══════════
-if _G.__KAISAR_V537 then
-    local prev = _G.__KAISAR_V537
+if _G.__KAISAR_V538 then
+    local prev = _G.__KAISAR_V538
     for _, c in pairs(prev._conns or {}) do
         pcall(function() c:Disconnect() end)
     end
@@ -72,8 +73,7 @@ local S = {
     Det={MinTPInterval=0.05, lastTP=0, PromptCooldown=0.05, lastPrompt=0},
     ScanStats={objects=0, found=0, time=0, tpAttempt=0, tpSuccess=0, tpFail=0,
         grabAttempt=0, grabDestroyed=0, grabHeld=0, grabHoldDuration=0,
-        tpBackCount=0, lastScanProgress=0, lastScanTotal=0, lastScanFound=0,
-        byKind={egg=0, prompt=0, click=0, tool=0, touch=0}},
+        tpBackCount=0, lastScanProgress=0, lastScanTotal=0, lastScanFound=0},
     Prof={scanMs=0, tpMs=0, grabMs=0, tpCount=0, grabCount=0, lastScanAt=0},
     _conns={},
     _lastEventText="",
@@ -82,7 +82,7 @@ local S = {
     Debug=true,
 }
 
-_G.__KAISAR_V537 = { _conns = S._conns, _gui = nil, _afkThread = nil }
+_G.__KAISAR_V538 = { _conns = S._conns, _gui = nil, _afkThread = nil }
 
 -- ═══════════ CONN REGISTRY ═══════════
 local function track(name, conn)
@@ -226,9 +226,26 @@ local function customLower(s)
     return r
 end
 
+-- ═══════════ PICKUP ACTION FILTER (NEW) ═══════════
+-- Whitelist: prompt action text contains at least one of these → pickup
+-- Everything else (talk / open / use / speak / sit / read ...) → skipped
+local PICKUP_KEYWORDS = {
+    "pick up", "pickup", "pick-up",
+    "take", "grab", "collect",
+    "взять", "подобрать", "забрать", "собрать",
+}
+local function isPickupAction(action)
+    if type(action) ~= "string" or action == "" then return false end
+    local lower = customLower(action)
+    for _, kw in ipairs(PICKUP_KEYWORDS) do
+        if string.find(lower, kw, 1, true) ~= nil then return true end
+    end
+    return false
+end
+
 -- ═══════════ CONFIG PERSISTENCE ═══════════
-local CFG = "kaisar_v537.json"
-local PROG = "kaisar_v537_progress.json"
+local CFG = "kaisar_v538.json"
+local PROG = "kaisar_v538_progress.json"
 
 local function sw(p, d) if API.writefile then pcall(function() writefile(p, d) end) end end
 local function sr(p)
@@ -283,20 +300,10 @@ loadCfg(); loadProg()
 if S.ScanRange < 1000 then S.ScanRange = 5e8 end
 
 -- ═══════════ KIND DETECT + WEAK CACHE ═══════════
+-- Only one kind: prompt (with pickup-like action)
 local KIND_INFO = {
-    egg={icon="🥚", color=Color3.fromRGB(250,204,21), name="Eggs"},
     prompt={icon="🔘", color=Color3.fromRGB(34,211,238), name="Prompt"},
-    click={icon="👆", color=Color3.fromRGB(168,85,247), name="Click"},
-    tool={icon="🛠", color=Color3.fromRGB(34,197,94), name="Tool"},
-    touch={icon="👋", color=Color3.fromRGB(251,146,60), name="Touch"},
 }
--- Only pickable kinds are kept in scan
-local PICKABLE_KINDS = {egg=true, prompt=true, click=true, tool=true, touch=true}
-
-local function isEggStr(name)
-    if type(name) ~= "string" then return false end
-    return string.find(string.lower(name), "egg", 1, true) ~= nil
-end
 local kindCache = setmetatable({}, {__mode = "k"})
 
 local function detectKind(o)
@@ -310,19 +317,19 @@ local function detectKind(o)
         local myChar = LP.Character
         if myChar and o:IsDescendantOf(myChar) then return nil end
         local bp = getBP(); if bp and o:IsDescendantOf(bp) then return nil end
-        if o:IsA("Tool") then return "tool", "Tool" end
-        if isEggStr(o.Name) then return "egg", "egg name" end
         if not (o:IsA("Model") or o:IsA("BasePart")) then return nil end
-        local prompt = o:FindFirstChildWhichIsA("ProximityPrompt", true)
-        if prompt and prompt.Enabled then return "prompt", (prompt.ActionText or "?") end
-        local click = o:FindFirstChildWhichIsA("ClickDetector", true)
-        if click and click.Enabled ~= false then return "click", "Click" end
-        if o:IsA("BasePart") then
-            if o:FindFirstChildWhichIsA("TouchTransmitter", true) or o:FindFirstChildWhichIsA("TouchInterest", true) then
-                return "touch", "Touch"
+        -- search all ProximityPrompts, pick the one whose ActionText matches pickup
+        local pickPrompt, pickAction = nil, nil
+        for _, d in ipairs(o:GetDescendants()) do
+            if d:IsA("ProximityPrompt") and d.Enabled then
+                if isPickupAction(d.ActionText) then
+                    pickPrompt = d
+                    pickAction = d.ActionText or "?"
+                    break
+                end
             end
         end
-        -- model/part — non-pickable, filtered out in scan
+        if pickPrompt then return "prompt", pickAction end
         return nil
     end)
     if ok2 and k then
@@ -845,11 +852,10 @@ task.delay(1, function()
     if S.God then startGod() end
 end)
 
--- ═══════════ SCAN ENGINE v4 (pickable only) ═══════════
+-- ═══════════ SCAN ENGINE v5 (pickup prompts only) ═══════════
 local function scanAllProgressive(onProgress)
     local t0 = tick()
     S.Items = {}
-    S.ScanStats.byKind = {egg=0, prompt=0, click=0, tool=0, touch=0}
     local r = getRoot()
     if not r then return 0 end
     local myPos = r.Position
@@ -899,8 +905,6 @@ local function scanAllProgressive(onProgress)
             end
             local kind, action = detectKind(o)
             if not kind then return end
-            -- ONLY pickable kinds (egg / prompt / click / touch / tool)
-            if not PICKABLE_KINDS[kind] then return end
             local p = objPos(o)
             if not p then return end
             local d = (p - myPos).Magnitude
@@ -910,9 +914,6 @@ local function scanAllProgressive(onProgress)
                 obj=o, pos=p, dist=d, name=o.Name, key=key, kind=kind, action=action,
             })
             found = found + 1
-            if S.ScanStats.byKind[kind] then
-                S.ScanStats.byKind[kind] = S.ScanStats.byKind[kind] + 1
-            end
         end)
         if i % 200 == 0 then
             S.ScanStats.lastScanProgress = i
@@ -958,14 +959,13 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
         S.ScanStats.grabHeld = S.ScanStats.grabHeld + 1
     end
 
+    -- collect only pickup prompts (skip talk/open/use)
     local prompts = {}
     spcall(function()
         for _, d in ipairs(o:GetDescendants()) do
-            if d:IsA("ProximityPrompt") and d.Enabled then table.insert(prompts, d) end
-        end
-        if o:IsA("BasePart") then
-            local p = o:FindFirstChildOfClass("ProximityPrompt")
-            if p and p.Enabled and not table.find(prompts, p) then table.insert(prompts, p) end
+            if d:IsA("ProximityPrompt") and d.Enabled and isPickupAction(d.ActionText) then
+                table.insert(prompts, d)
+            end
         end
     end)
 
@@ -1031,38 +1031,6 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
         end
     end
 
-    local clicks = {}
-    spcall(function()
-        for _, d in ipairs(o:GetDescendants()) do
-            if d:IsA("ClickDetector") and d.Enabled ~= false then table.insert(clicks, d) end
-        end
-    end)
-    if #clicks > 0 and API.fireclickdetector then
-        for _, cd in ipairs(clicks) do
-            spcall(function() fireclickdetector(cd, 10) end)
-            task.wait(0.1)
-        end
-        task.wait(0.3)
-        tpBackIfPossible("grab-click")
-        return true, "click"
-    end
-
-    if API.firetouchinterest then
-        local myChar = LP.Character
-        if myChar then
-            local myPart = myChar:FindFirstChild("HumanoidRootPart") or myChar:FindFirstChildWhichIsA("BasePart")
-            if myPart then
-                spcall(function() firetouchinterest(o, myPart, 0) end)
-                task.wait(0.05)
-                spcall(function() firetouchinterest(o, myPart, 1) end)
-                task.wait(0.15)
-                tpBackIfPossible("grab-touch")
-                S.Prof.grabMs = S.Prof.grabMs * 0.9 + (tick() - t0) * 1000 * 0.1
-                return true, "touch"
-            end
-        end
-    end
-
     S.Prof.grabMs = S.Prof.grabMs * 0.9 + (tick() - t0) * 1000 * 0.1
     return false, "no-path"
 end
@@ -1080,7 +1048,7 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     task.wait(0.05)
     local okG, why = grabAndVerify(item.obj, holdBarFrame, holdBarFill)
     task.wait(0.25)
-    local kindInfo = KIND_INFO[item.kind] or KIND_INFO.egg
+    local kindInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
     if okG then
         S.Total = S.Total + 1
         S.SessionTaken = S.SessionTaken + 1
@@ -1098,7 +1066,7 @@ gui.DisplayOrder = 100
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 gui.Parent = PlayerGui
 gui.IgnoreGuiInset = true
-_G.__KAISAR_V537._gui = gui
+_G.__KAISAR_V538._gui = gui
 
 tpFlash = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
     BackgroundColor3 = C.cyan, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 150 }, gui)
@@ -1227,9 +1195,7 @@ local function updateLoadProgress(i, total, found)
         loadProgFill.Size = UDim2.new(pct, 0, 1, 0)
         loadCount.Text = ("%d / %d  (%.0f%%)"):format(i, total, pct*100)
         loadFound.Text = ("Found: %d"):format(found)
-        local bk = S.ScanStats.byKind
-        loadKindBreakdown.Text = ("🥚%d 🔘%d 👆%d 🛠%d 👋%d"):format(
-            bk.egg or 0, bk.prompt or 0, bk.click or 0, bk.tool or 0, bk.touch or 0)
+        loadKindBreakdown.Text = ""
     end)
 end
 local function hideLoadOverlay()
@@ -1267,7 +1233,7 @@ mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDim2.new(0, 58, 0
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 42, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v53.7", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v53.8", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -1611,20 +1577,16 @@ doScan = function()
         end)
         hideLoadOverlay()
         updItemList(); updateStatusBadge()
-        local bk = S.ScanStats.byKind
-        notify(("Pickable found: %d · 🥚%d 🔘%d 👆%d 🛠%d 👋%d"):format(
-            n, bk.egg, bk.prompt, bk.click, bk.tool, bk.touch), n > 0 and C.green or C.gold)
-        log(("scan %dms · pickable %d"):format(math.floor(S.Prof.scanMs), n), C.cyan)
+        notify(("Pickup prompts found: %d"):format(n), n > 0 and C.green or C.gold)
+        log(("scan %dms · pickup %d"):format(math.floor(S.Prof.scanMs), n), C.cyan)
     end)
 end
-button(tabFarm, "🔍  Scan pickable [F3]", C.accent, doScan, ord); ord = ord + 1
+button(tabFarm, "🔍  Scan pickup prompts [F3]", C.accent, doScan, ord); ord = ord + 1
 local statusBadge = badge(tabFarm, "Press Scan", C.dim, ord, 22); ord = ord + 1
 
 updateStatusBadge = function()
     if #S.Items > 0 then
-        local bk = S.ScanStats.byKind
-        statusBadge.Text = ("Pickable %d · 🥚%d 🔘%d 👆%d 🛠%d 👋%d"):format(
-            #S.Items, bk.egg, bk.prompt, bk.click, bk.tool, bk.touch)
+        statusBadge.Text = ("Pickup prompts: %d"):format(#S.Items)
         statusBadge.TextColor3 = C.green
     else
         statusBadge.Text = "Press Scan"; statusBadge.TextColor3 = C.dim
@@ -1634,7 +1596,7 @@ end
 section(tabFarm, "Search, Filter & Sort", "📋", ord, C.gold); ord = ord + 1
 
 local searchBox = mk("TextBox", { Size = UDim2.new(1,0,0,28), BackgroundColor3 = C.bgDeep,
-    BorderSizePixel = 0, Text = "", PlaceholderText = "🔎 name / action / kind / taken / untaken...",
+    BorderSizePixel = 0, Text = "", PlaceholderText = "🔎 name / action / taken / untaken...",
     PlaceholderColor3 = C.dim, TextColor3 = C.text, Font = Enum.Font.GothamMedium,
     TextSize = 11, ClearTextOnFocus = false, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
 round(searchBox, 7); stroke(searchBox, C.border, 1, 0.5); pad(searchBox, 6)
@@ -1648,9 +1610,9 @@ searchBox.FocusLost:Connect(function()
     if updItemList then updItemList() end
 end)
 
-badge(tabFarm, "Try: egg, prompt, click, tool, take, taken, untaken", C.dim, ord, 20); ord = ord + 1
+badge(tabFarm, "Try: pick up, take, grab, collect, taken, untaken", C.dim, ord, 20); ord = ord + 1
 
--- Filter chips (только pickable kinds + all + untaken)
+-- Filter chips (only All / Open)
 local filterRow = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1,
     LayoutOrder = ord, ZIndex = 3 }, tabFarm)
 ord = ord + 1
@@ -1658,9 +1620,9 @@ mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enu
     Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, filterRow)
 local filterChips = {}
 local function mkFilterChip(key, label, col, w)
-    local b = mk("TextButton", { Size = UDim2.new(0, w or 54, 1, 0), BackgroundColor3 = C.card2,
+    local b = mk("TextButton", { Size = UDim2.new(0, w or 60, 1, 0), BackgroundColor3 = C.card2,
         BorderSizePixel = 0, Text = label, TextColor3 = C.text2,
-        Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 4 }, filterRow)
+        Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true, ZIndex = 4 }, filterRow)
     round(b, 6); stroke(b, col, 1, 0.4)
     b.MouseButton1Click:Connect(function()
         S.ListFilter = key
@@ -1682,13 +1644,8 @@ local function mkFilterChip(key, label, col, w)
     end
     return b
 end
-mkFilterChip("all", "All", C.accent, 46)
-mkFilterChip("untaken", "Open", C.cyan, 54)
-mkFilterChip("egg", "🥚", C.gold, 46)
-mkFilterChip("prompt", "🔘", C.cyan, 46)
-mkFilterChip("click", "👆", C.neon, 46)
-mkFilterChip("tool", "🛠", C.green, 46)
-mkFilterChip("touch", "👋", C.orange, 46)
+mkFilterChip("all", "All", C.accent, 60)
+mkFilterChip("untaken", "Open", C.cyan, 60)
 
 -- Sort chips
 local sortLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
@@ -1703,17 +1660,16 @@ mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enu
     Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, sortRow)
 local sortChips = {}
 local SORT_OPTIONS = {
-    {key="dist_desc",   label="↓ Dist",  w=58},
-    {key="dist_asc",    label="↑ Dist",  w=58},
-    {key="name_asc",    label="A→Z",     w=52},
-    {key="name_desc",   label="Z→A",     w=52},
-    {key="kind",        label="Kind",    w=54},
-    {key="taken_first", label="✓ First", w=62},
-    {key="taken_last",  label="✗ First", w=62},
+    {key="dist_desc",   label="↓ Dist",  w=70},
+    {key="dist_asc",    label="↑ Dist",  w=70},
+    {key="name_asc",    label="A→Z",     w=62},
+    {key="name_desc",   label="Z→A",     w=62},
+    {key="taken_first", label="✓ First", w=76},
+    {key="taken_last",  label="✗ First", w=76},
 }
 local function mkSortChip(opt)
     local col = (opt.key == S.ListSort) and C.cyan or C.border2
-    local b = mk("TextButton", { Size = UDim2.new(0, opt.w or 58, 1, 0), BackgroundColor3 = C.card2,
+    local b = mk("TextButton", { Size = UDim2.new(0, opt.w or 68, 1, 0), BackgroundColor3 = C.card2,
         BorderSizePixel = 0, Text = opt.label, TextColor3 = C.text2,
         Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 4 }, sortRow)
     round(b, 6); stroke(b, col, 1, 0.4)
@@ -1754,9 +1710,6 @@ local function matchQuery(item, q)
     if item.action and type(item.action) == "string" then
         hay = hay .. " " .. customLower(item.action)
     end
-    if item.kind then
-        hay = hay .. " " .. customLower(item.kind)
-    end
     if S.Progress[item.key] then
         hay = hay .. " taken grabbed"
     else
@@ -1773,10 +1726,6 @@ local SORT_FN = {
     dist_asc  = function(a, b) return a.dist < b.dist end,
     name_asc  = function(a, b) return customLower(a.name) < customLower(b.name) end,
     name_desc = function(a, b) return customLower(a.name) > customLower(b.name) end,
-    kind      = function(a, b)
-        if a.kind ~= b.kind then return a.kind < b.kind end
-        return a.dist < b.dist
-    end,
     taken_first = function(a, b)
         local ta = S.Progress[a.key] == true and 1 or 0
         local tb = S.Progress[b.key] == true and 1 or 0
@@ -1803,7 +1752,7 @@ updItemList = function()
         local okF
         if filt == "all" then okF = true
         elseif filt == "untaken" then okF = S.Progress[it.key] ~= true
-        else okF = it.kind == filt end
+        else okF = true end
         if okQ and okF then table.insert(visible, it) end
     end
     local cmp = SORT_FN[S.ListSort] or SORT_FN.dist_desc
@@ -1821,7 +1770,7 @@ updItemList = function()
     end
     for i, item in ipairs(visible) do
         local taken = S.Progress[item.key] == true
-        local kInfo = KIND_INFO[item.kind] or KIND_INFO.egg
+        local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
         local row = mk("Frame", { Size = UDim2.new(1,0,0,34), BackgroundColor3 = C.card2,
             BorderSizePixel = 0, ZIndex = 4 }, listScroll)
         round(row, 6); stroke(row, C.border, 1, 0.5)
@@ -1843,7 +1792,7 @@ updItemList = function()
             Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
 
-        local subtitle = item.kind
+        local subtitle = "prompt"
         if item.action and item.action ~= "" then subtitle = subtitle.." · "..item.action end
         mk("TextLabel", { Size = UDim2.new(1, -260, 0, 12), Position = UDim2.new(0, 60, 0, 18),
             BackgroundTransparency = 1, Text = subtitle, TextColor3 = kInfo.color,
@@ -2085,10 +2034,10 @@ toggle(tabAdmin, "AFK mode", S.AFK, function(on)
                 task.wait(200)
             end
         end)
-        _G.__KAISAR_V537._afkThread = S.afkThread
+        _G.__KAISAR_V538._afkThread = S.afkThread
     else
         if S.afkThread then pcall(task.cancel, S.afkThread); S.afkThread = nil end
-        _G.__KAISAR_V537._afkThread = nil
+        _G.__KAISAR_V538._afkThread = nil
     end
 end, admOrd); admOrd = admOrd + 1
 
@@ -2163,15 +2112,15 @@ win.Size = UDim2.new(0, 0, 0, 0)
 tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
 
-log("Kaisar v53.7 ready — only pickable items in list", C.cyan)
-log(("executor: %s · writefile: %s · prompt: %s · touch: %s"):format(
-    executorName(), tostring(API.writefile), tostring(API.fireproximityprompt), tostring(API.firetouchinterest)),
+log("Kaisar v53.8 ready — pickup prompts only", C.cyan)
+log(("executor: %s · writefile: %s · prompt: %s"):format(
+    executorName(), tostring(API.writefile), tostring(API.fireproximityprompt)),
     C.dim)
-log("Scan: pickable only (egg / prompt / click / touch / tool)", C.green)
-log("Sort: ↓ Dist · ↑ Dist · A→Z · Z→A · Kind · ✓ First · ✗ First", C.green)
+log("Scan: pick up / take / grab / collect / взять / подобрать", C.green)
+log("Talk / open / use / speak — skipped", C.green)
 
 end)  -- end of main pcall
 
 if not ok then
-    warn("["..PRINT_PREFIX.."] v53.7 boot err: "..tostring(err))
+    warn("["..PRINT_PREFIX.."] v53.8 boot err: "..tostring(err))
 end
