@@ -1,13 +1,12 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v54.0 — fruit name detection (Blox Fruits) + ESP + DeepScan (disabled)
--- NEW: isFruitObject — name or parent contains "fruit" → kind="fruit"
--- NEW: ItemESP — Highlight (AlwaysOnTop) + BillboardGui (name + dist)
--- NEW: DeepScan — includes disabled prompts/clicks for hidden items
--- KEPT: location grouping, category/location filters, customLower, instant TP on hold-E
+-- Kaisar Lite v54.1 — location dropdown with search (replaces horizontal scroll)
+-- CHANGED: horizontal location chips → dropdown popup with search + scroll list
+-- NEW: trigger button (shows current selection), overlay click-outside close, search filter
+-- KEPT: everything else from v54.0 (fruit detect, ESP, DeepScan, customLower)
 
 -- ═══════════ RE-INJECT GUARD ═══════════
-if _G.__KAISAR_V540 then
-    local prev = _G.__KAISAR_V540
+if _G.__KAISAR_V541 then
+    local prev = _G.__KAISAR_V541
     for _, c in pairs(prev._conns or {}) do
         pcall(function() c:Disconnect() end)
     end
@@ -87,7 +86,7 @@ local S = {
     Debug=true,
 }
 
-_G.__KAISAR_V540 = { _conns = S._conns, _gui = nil, _afkThread = nil }
+_G.__KAISAR_V541 = { _conns = S._conns, _gui = nil, _afkThread = nil }
 
 -- ═══════════ CONN REGISTRY ═══════════
 local function track(name, conn)
@@ -232,8 +231,8 @@ local function customLower(s)
 end
 
 -- ═══════════ CONFIG PERSISTENCE ═══════════
-local CFG = "kaisar_v540.json"
-local PROG = "kaisar_v540_progress.json"
+local CFG = "kaisar_v541.json"
+local PROG = "kaisar_v541_progress.json"
 
 local function sw(p, d) if API.writefile then pcall(function() writefile(p, d) end) end end
 local function sr(p)
@@ -305,7 +304,6 @@ local function isEggStr(name)
     return string.find(string.lower(name), "egg", 1, true) ~= nil
 end
 
--- NEW: fruit detection — name or parent contains "fruit"
 local function isFruitStr(name)
     if type(name) ~= "string" then return false end
     return string.find(string.lower(name), "fruit", 1, true) ~= nil
@@ -335,16 +333,13 @@ local function detectKind(o)
         local myChar = LP.Character
         if myChar and o:IsDescendantOf(myChar) then return nil end
         local bp = getBP(); if bp and o:IsDescendantOf(bp) then return nil end
-        -- Tool
         if o:IsA("Tool") then
             if isFruitObject(o) then return "fruit", "Fruit tool" end
             return "tool", "Tool"
         end
-        -- Fruit by name/parent (Model or BasePart)
         if (o:IsA("Model") or o:IsA("BasePart")) and isFruitObject(o) then
             return "fruit", "Fruit"
         end
-        -- Egg by name
         if isEggStr(o.Name) then return "egg", "egg name" end
         if not (o:IsA("Model") or o:IsA("BasePart")) then return nil end
         local prompt = o:FindFirstChildWhichIsA("ProximityPrompt", true)
@@ -617,8 +612,8 @@ track("espPlayerRemoving", Players.PlayerRemoving:Connect(function()
     if S.ESPPlayers.on then task.defer(refreshPlayerESP) end
 end))
 
--- ═══════════ ITEM ESP (NEW) ═══════════
-local refreshItemESP  -- forward decl
+-- ═══════════ ITEM ESP ═══════════
+local refreshItemESP
 local function startItemESP()
     S.ItemESP.on = true
     if refreshItemESP then refreshItemESP() end
@@ -926,7 +921,7 @@ task.delay(1, function()
     if S.God then startGod() end
 end)
 
--- ═══════════ SCAN ENGINE v7 (all pickable + fruit + hidden) ═══════════
+-- ═══════════ SCAN ENGINE v7 ═══════════
 local function scanAllProgressive(onProgress)
     local t0 = tick()
     S.Items = {}
@@ -1023,7 +1018,7 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
--- ═══════════ GRAB + VERIFY v2 (with instant TP-to-spawn) ═══════════
+-- ═══════════ GRAB + VERIFY v2 ═══════════
 local function grabAndVerify(o, holdBarFrame, holdBarFill)
     if not o or not o.Parent then return false, "gone" end
     if not isAlive() then return false, "dead" end
@@ -1187,14 +1182,14 @@ gui.DisplayOrder = 100
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 gui.Parent = PlayerGui
 gui.IgnoreGuiInset = true
-_G.__KAISAR_V540._gui = gui
+_G.__KAISAR_V541._gui = gui
 
 tpFlash = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
     BackgroundColor3 = C.cyan, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 150 }, gui)
 tpBurst = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
     BackgroundColor3 = C.green, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 152 }, gui)
 
--- ═══════════ ITEM ESP IMPL (NEW) ═══════════
+-- ═══════════ ITEM ESP IMPL ═══════════
 local function getAdornee(item)
     local o = item.obj
     if not o or not o.Parent then return nil end
@@ -1209,7 +1204,6 @@ local function getAdornee(item)
 end
 
 refreshItemESP = function()
-    -- Cleanup
     for _, hl in pairs(S.ItemESP.highlights) do
         if hl and hl.Parent then pcall(function() hl:Destroy() end) end
     end
@@ -1226,7 +1220,6 @@ refreshItemESP = function()
         local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
         local taken = S.Progress[item.key] == true
 
-        -- Highlight
         local hl = Instance.new("Highlight")
         hl.FillColor = taken and C.green or kInfo.color
         hl.OutlineColor = C.gold
@@ -1239,7 +1232,6 @@ refreshItemESP = function()
         if not parented then pcall(function() hl.Parent = PlayerGui end) end
         S.ItemESP.highlights[item.key] = hl
 
-        -- BillboardGui with name + distance
         local adornee = getAdornee(item)
         if adornee and adornee:IsA("BasePart") then
             local bg = Instance.new("BillboardGui")
@@ -1447,7 +1439,7 @@ mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDim2.new(0, 58, 0
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 42, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v54.0", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v54.1", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -1499,6 +1491,10 @@ local function makeScroll()
     mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, sf)
     return sf
 end
+
+-- forward decls for dropdown
+local closeLocationDropdown  -- defined later
+
 local function switchTab(name)
     S.ActiveTab = name
     for k, f in pairs(tabFrames) do f.Visible = (k == name) end
@@ -1508,6 +1504,7 @@ local function switchTab(name)
             else tween(b, TweenInfo.new(0.2), {BackgroundColor3 = C.card2, TextColor3 = C.text2}) end
         end)
     end
+    if closeLocationDropdown then spcall(closeLocationDropdown) end
 end
 local function addTab(name, label, icon)
     local btn = mk("TextButton", { Size = UDim2.new(1/TAB_COUNT, -3, 1, 0),
@@ -1531,6 +1528,7 @@ setMinimized = function(v)
         contentHost.Visible = false; tabBar.Visible = false
         logoF.Visible = false; verBadge.Visible = false; progBg.Visible = false
         statusL.Visible = true; minBtn.Text = "+"
+        if closeLocationDropdown then spcall(closeLocationDropdown) end
     else
         tween(win, TweenInfo.new(0.25, Enum.EasingStyle.Quart), {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
         contentHost.Visible = true; tabBar.Visible = true
@@ -1554,6 +1552,7 @@ do
             S.WinY = win.Position.Y.Offset
             S.WinXSaved = true; S.WinYSaved = true
             saveCfg()
+            if closeLocationDropdown then spcall(closeLocationDropdown) end
         end
     end)
     UIS.InputChanged:Connect(function(i)
@@ -1732,7 +1731,8 @@ local function log(msg, color)
 end
 
 -- ═══════════ FARM TAB ═══════════
-local updItemList, updateStatusBadge, updSpawnBadge, rebuildLocationChips
+local updItemList, updateStatusBadge, updSpawnBadge
+local rebuildLocationList, updateLocationTrigger
 local ord = 1
 
 section(tabFarm, "Spawn", "🏠", ord, C.accent); ord = ord + 1
@@ -1800,7 +1800,8 @@ doScan = function()
         end)
         hideLoadOverlay()
         updItemList(); updateStatusBadge()
-        if rebuildLocationChips then rebuildLocationChips() end
+        if rebuildLocationList then rebuildLocationList() end
+        if updateLocationTrigger then updateLocationTrigger() end
         if S.ItemESP.on then refreshItemESP() end
         local bk = S.ScanStats.byKind
         notify(("Found %d in %d loc: 🍎%d 🥚%d 🔘%d 👆%d 🛠%d 👋%d"):format(
@@ -1842,7 +1843,7 @@ end)
 
 badge(tabFarm, "Try: fruit, egg, prompt, take, taken, untaken, zone, island", C.dim, ord, 20); ord = ord + 1
 
--- Category filter
+-- Category filter (unchanged)
 local catLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
     Text = "Category:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
@@ -1888,80 +1889,248 @@ mkFilterChip("click", "👆", C.neon, 42)
 mkFilterChip("tool", "🛠", C.green, 42)
 mkFilterChip("touch", "👋", C.orange, 42)
 
--- Location filter
+-- ═══════════ LOCATION DROPDOWN (NEW) ═══════════
 local locLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
     Text = "Location:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
 ord = ord + 1
 
-local locationScroll = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,26), BackgroundColor3 = Color3.fromRGB(0,0,0),
-    BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(0,0,0,0),
-    ScrollBarThickness = 3, ScrollBarImageColor3 = C.cyan, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
-pcall(function() locationScroll.AutomaticCanvasSize = Enum.AutomaticSize.X end)
-locationScroll.ScrollingDirection = Enum.ScrollingDirection.X
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, locationScroll)
+local locationTriggerBtn = mk("TextButton", { Size = UDim2.new(1,0,0,32), BackgroundColor3 = C.card,
+    BorderSizePixel = 0, Text = "🗺️  All locations  ▾", TextColor3 = C.cyan,
+    Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+    AutoButtonColor = false, Active = true, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
+round(locationTriggerBtn, 8); stroke(locationTriggerBtn, C.cyan, 1, 0.5)
+pad(locationTriggerBtn, 10)
 ord = ord + 1
 
+-- Overlay (close on click outside)
+local locationOverlay = mk("TextButton", {
+    Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
+    BackgroundTransparency = 1, Text = "", Active = true,
+    ZIndex = 249, Visible = false,
+}, gui)
+
+-- Dropdown popup
+local locationDropdownFrame = mk("Frame", {
+    Size = UDim2.new(0, 360, 0, 400),
+    Position = UDim2.new(0, 0, 0, 0),
+    BackgroundColor3 = C.bgDeep, BorderSizePixel = 0,
+    ZIndex = 250, Visible = false,
+}, gui)
+round(locationDropdownFrame, 10); stroke(locationDropdownFrame, C.cyan, 2, 0)
+
+local locationSearchBox = mk("TextBox", {
+    Size = UDim2.new(1, -16, 0, 32), Position = UDim2.new(0, 8, 0, 8),
+    BackgroundColor3 = C.card, BorderSizePixel = 0, Text = "",
+    PlaceholderText = "🔎 search location...", PlaceholderColor3 = C.dim,
+    TextColor3 = C.text, Font = Enum.Font.GothamMedium, TextSize = 11,
+    ClearTextOnFocus = false, ZIndex = 251,
+}, locationDropdownFrame)
+round(locationSearchBox, 7); stroke(locationSearchBox, C.border, 1, 0.5); pad(locationSearchBox, 6)
+
+local locationListFrame = mk("ScrollingFrame", {
+    Size = UDim2.new(1, -16, 1, -52), Position = UDim2.new(0, 8, 0, 44),
+    BackgroundColor3 = C.bgDeep, BorderSizePixel = 0,
+    CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
+    ScrollBarImageColor3 = C.cyan, ZIndex = 251,
+}, locationDropdownFrame)
+round(locationListFrame, 6)
+pcall(function() locationListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, locationListFrame)
+
 local locationChips = {}
-local function mkLocationChip(key, label, col, width)
-    local b = mk("TextButton", { Size = UDim2.new(0, width or 72, 1, 0), BackgroundColor3 = C.card2,
-        BorderSizePixel = 0, Text = label, TextColor3 = C.text2,
-        Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 4 }, locationScroll)
-    round(b, 6); stroke(b, col, 1, 0.4)
-    b.MouseButton1Click:Connect(function()
-        S.ListLocation = key
-        for k, chip in pairs(locationChips) do
-            spcall(function()
-                if k == key then
-                    chip.BackgroundColor3 = col; chip.TextColor3 = Color3.new(1,1,1)
-                else
-                    chip.BackgroundColor3 = C.card2; chip.TextColor3 = C.text2
-                end
-            end)
-        end
-        if updItemList then updItemList() end
-    end)
-    locationChips[key] = b
-    if key == S.ListLocation then
-        b.BackgroundColor3 = col; b.TextColor3 = Color3.new(1,1,1)
+
+closeLocationDropdown = function()
+    if locationDropdownFrame then
+        locationDropdownFrame.Visible = false
     end
+    if locationOverlay then
+        locationOverlay.Visible = false
+    end
+end
+
+locationOverlay.MouseButton1Click:Connect(function()
+    spcall(closeLocationDropdown)
+end)
+
+updateLocationTrigger = function()
+    local text
+    if S.ListLocation == "all" then
+        text = ("🗺️  All locations  (%d)  ▾"):format(#S.Items)
+    elseif S.ListLocation == "untaken" then
+        local cnt = 0
+        for _, it in ipairs(S.Items) do
+            if S.Progress[it.key] ~= true then cnt = cnt + 1 end
+        end
+        text = ("🗺️  Open / untaken  (%d)  ▾"):format(cnt)
+    else
+        local cnt = 0
+        for _, it in ipairs(S.Items) do
+            if (it.location or "Unknown") == S.ListLocation then cnt = cnt + 1 end
+        end
+        text = ("🗺️  %s  (%d)  ▾"):format(S.ListLocation, cnt)
+    end
+    if locationTriggerBtn then
+        locationTriggerBtn.Text = text
+    end
+end
+
+local function selectLocation(key)
+    S.ListLocation = key
+    updateLocationTrigger()
+    if updItemList then updItemList() end
+    spcall(closeLocationDropdown)
+end
+
+-- button row helper for location list items
+local function mkLocItem(key, label, count, color, selectable)
+    local b = mk("TextButton", {
+        Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.card2,
+        BorderSizePixel = 0, Text = "", AutoButtonColor = false,
+        Active = true, ZIndex = 252,
+    }, locationListFrame)
+    round(b, 6); stroke(b, C.border, 1, 0.4)
+
+    local nameLbl = mk("TextLabel", {
+        Size = UDim2.new(1, -56, 1, 0), Position = UDim2.new(0, 12, 0, 0),
+        BackgroundTransparency = 1, Text = label, TextColor3 = color or C.text,
+        Font = Enum.Font.GothamBold, TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 253,
+    }, b)
+
+    local countLbl = mk("TextLabel", {
+        Size = UDim2.new(0, 42, 1, 0), Position = UDim2.new(1, -46, 0, 0),
+        BackgroundTransparency = 1, Text = ("(%d)"):format(count or 0),
+        TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 253,
+    }, b)
+
+    if key == S.ListLocation then
+        b.BackgroundColor3 = C.cyan
+        nameLbl.TextColor3 = Color3.new(0,0,0)
+        countLbl.TextColor3 = Color3.new(0,0,0)
+    end
+
+    if selectable then
+        b.MouseButton1Click:Connect(function()
+            spcall(function() selectLocation(key) end)
+        end)
+    end
+
+    locationChips[key] = b
     return b
 end
 
-rebuildLocationChips = function()
-    for _, c in ipairs(locationScroll:GetChildren()) do
+rebuildLocationList = function()
+    -- clear
+    for _, c in ipairs(locationListFrame:GetChildren()) do
         if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
     end
     locationChips = {}
+
+    -- counts
     local counts = {}
     for _, it in ipairs(S.Items) do
         local loc = it.location or "Unknown"
         counts[loc] = (counts[loc] or 0) + 1
     end
-    mkLocationChip("all", "All", C.accent, 46)
-    mkLocationChip("untaken", "Open", C.cyan, 54)
+
+    -- search query
+    local searchQ = customLower(locationSearchBox.Text or "")
+
+    -- helper for filter
+    local function matchSearch(label)
+        if searchQ == "" then return true end
+        return string.find(customLower(label), searchQ, 1, true) ~= nil
+    end
+
+    -- top items: All / Open
+    if matchSearch("all locations") then
+        mkLocItem("all", "All locations", #S.Items, C.accent, true)
+    end
+    if matchSearch("open untaken") then
+        local untakenCnt = 0
+        for _, it in ipairs(S.Items) do
+            if S.Progress[it.key] ~= true then untakenCnt = untakenCnt + 1 end
+        end
+        mkLocItem("untaken", "Open / untaken", untakenCnt, C.cyan, true)
+    end
+
+    -- separator line
+    local sep = mk("Frame", { Size = UDim2.new(1, -8, 0, 1), Position = UDim2.new(0, 4, 0, 0),
+        BackgroundColor3 = C.border, BorderSizePixel = 0, ZIndex = 252 }, locationListFrame)
+    sep.Size = UDim2.new(1, -8, 0, 1)
+
+    -- locations
     local locList = {}
-    for loc, cnt in pairs(counts) do table.insert(locList, {loc=loc, cnt=cnt}) end
-    table.sort(locList, function(a,b)
+    for loc, cnt in pairs(counts) do
+        if matchSearch(loc) then
+            table.insert(locList, {loc=loc, cnt=cnt})
+        end
+    end
+    table.sort(locList, function(a, b)
         if a.cnt ~= b.cnt then return a.cnt > b.cnt end
         return customLower(a.loc) < customLower(b.loc)
     end)
-    local limit = math.min(30, #locList)
-    for i = 1, limit do
-        local loc = locList[i].loc
-        local cnt = locList[i].cnt
-        local label = ("🗺️ %s (%d)"):format(loc, cnt)
-        mkLocationChip(loc, label, C.cyan, math.min(200, 20 + #label * 7))
+
+    if #locList == 0 then
+        local e = mk("TextLabel", {
+            Size = UDim2.new(1, -16, 0, 30), BackgroundTransparency = 1,
+            Text = searchQ == "" and "No locations — scan first" or "No matches",
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 252,
+        }, locationListFrame)
+    else
+        for _, l in ipairs(locList) do
+            mkLocItem(l.loc, l.loc, l.cnt, C.text, true)
+        end
     end
-    if S.ListLocation ~= "all" and S.ListLocation ~= "untaken" and not locationChips[S.ListLocation] then
+
+    -- reset selection if not found
+    if S.ListLocation ~= "all" and S.ListLocation ~= "untaken" and not counts[S.ListLocation] then
         S.ListLocation = "all"
-        local c = locationChips["all"]
-        if c then c.BackgroundColor3 = C.accent; c.TextColor3 = Color3.new(1,1,1) end
+        updateLocationTrigger()
     end
 end
 
--- Sort
+-- Live search in dropdown
+locationSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    if rebuildLocationList then spcall(rebuildLocationList) end
+end)
+
+local function openLocationDropdown()
+    if not locationDropdownFrame or not locationTriggerBtn then return end
+    -- position relative to trigger
+    local absPos = locationTriggerBtn.AbsolutePosition
+    local absSize = locationTriggerBtn.AbsoluteSize
+    local popupW = 360
+    local popupH = 400
+    local vs = WS.CurrentCamera and WS.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
+    local x = absPos.X
+    local y = absPos.Y + absSize.Y + 6
+    -- clamp to screen
+    if x + popupW > vs.X then x = vs.X - popupW - 8 end
+    if x < 8 then x = 8 end
+    if y + popupH > vs.Y then y = absPos.Y - popupH - 6 end
+    if y < 8 then y = 8 end
+    locationDropdownFrame.Position = UDim2.new(0, x, 0, y)
+    locationDropdownFrame.Size = UDim2.new(0, popupW, 0, popupH)
+    locationSearchBox.Text = ""
+    rebuildLocationList()
+    locationDropdownFrame.Visible = true
+    locationOverlay.Visible = true
+end
+
+locationTriggerBtn.MouseButton1Click:Connect(function()
+    if locationDropdownFrame.Visible then
+        spcall(closeLocationDropdown)
+    else
+        spcall(openLocationDropdown)
+    end
+end)
+
+-- Sort row
 local sortLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
     Text = "Sort:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
@@ -2182,6 +2351,9 @@ updItemList = function()
     end
 end
 
+-- init trigger
+updateLocationTrigger()
+
 section(tabFarm, "Log", "📜", ord, C.cyan); ord = ord + 1
 logLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,80), BackgroundColor3 = C.bgDeep,
     BorderSizePixel = 0, Text = "Idle...", TextColor3 = C.text, Font = Enum.Font.Code, TextSize = 10,
@@ -2370,10 +2542,10 @@ toggle(tabAdmin, "AFK mode", S.AFK, function(on)
                 task.wait(200)
             end
         end)
-        _G.__KAISAR_V540._afkThread = S.afkThread
+        _G.__KAISAR_V541._afkThread = S.afkThread
     else
         if S.afkThread then pcall(task.cancel, S.afkThread); S.afkThread = nil end
-        _G.__KAISAR_V540._afkThread = nil
+        _G.__KAISAR_V541._afkThread = nil
     end
 end, admOrd); admOrd = admOrd + 1
 
@@ -2423,6 +2595,7 @@ track("hotkeys", UIS.InputBegan:Connect(function(i, gp)
         if not S.SpawnPos then notify("Spawn not set — press 📍", C.gold); return end
         if forceTPSpawn(false, false, "L-key") then log("⌨ L → spawn", C.cyan) end
     end) end
+    if i.KeyCode == Enum.KeyCode.Escape then spcall(closeLocationDropdown) end
 end))
 
 -- ═══════════ BOOT RESTORE + AUTO-SPAWN ═══════════
@@ -2448,16 +2621,15 @@ win.Size = UDim2.new(0, 0, 0, 0)
 tween(win, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
 
-log("Kaisar v54.0 ready — fruit detection + ESP + DeepScan", C.cyan)
-log(("executor: %s · writefile: %s · prompt: %s · touch: %s"):format(
-    executorName(), tostring(API.writefile), tostring(API.fireproximityprompt), tostring(API.firetouchinterest)),
+log("Kaisar v54.1 ready — location dropdown with search", C.cyan)
+log(("executor: %s · writefile: %s · prompt: %s"):format(
+    executorName(), tostring(API.writefile), tostring(API.fireproximityprompt)),
     C.dim)
-log("🍎 Fruit detected by name (or parent) — Blox Fruits scattered fruits caught", C.green)
-log("🎯 ESP: Highlight through walls + BillboardGui (name + dist)", C.green)
-log("🔍 DeepScan: includes disabled prompts/clicks for hidden items", C.gold)
+log("🗺️ Location: dropdown trigger → popup with search + scroll list", C.green)
+log("Click outside or press Escape to close", C.gold)
 
 end)  -- end of main pcall
 
 if not ok then
-    warn("["..PRINT_PREFIX.."] v54.0 boot err: "..tostring(err))
+    warn("["..PRINT_PREFIX.."] v54.1 boot err: "..tostring(err))
 end
