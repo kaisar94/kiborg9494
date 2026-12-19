@@ -1782,171 +1782,107 @@ btn(tabQuick, "🍎 All fruits", C.gd, function()
     end)
 end, qOrd); qOrd = qOrd + 1
 
-btn(tabQuick, "🔘 All prompts", C.cy, function()
+btn(tabQuick, "🥚 All eggs", C.gd, function()
     task.spawn(function()
         local c = 0
         for _, it in ipairs(S.Items) do
-            if it.k == "prompt" and not S.Prog[it.key] and not S.Dead[it.key] and it.obj and it.obj.Parent then
+            if it.k == "egg" and not S.Prog[it.key] and not S.Dead[it.key] and it.obj and it.obj.Parent then
                 if steal(it, hbF, hbFi) then c = c + 1 end; task.wait(0.12)
             end
         end
-        ntfy(("Prompts: %d"):format(c), c>0 and C.gr or C.gd)
+        ntfy(("Eggs: %d"):format(c), c>0 and C.gr or C.gd)
         if updList then updList() end
     end)
 end, qOrd); qOrd = qOrd + 1
 
-btn(tabQuick, "⭐ High prio (p>15)", C.or, function()
+btn(tabQuick, "🎯 Grab ALL visible", C.ac, function()
     task.spawn(function()
         local c = 0
         for _, it in ipairs(S.Items) do
-            if not S.Prog[it.key] and not S.Dead[it.key] and (it.pr or 0) > 15 and it.obj and it.obj.Parent then
-                if steal(it, hbF, hbFi) then c = c + 1 end; task.wait(0.12)
+            if not S.Prog[it.key] and not S.Dead[it.key] and not it.blk and it.obj and it.obj.Parent then
+                if steal(it, hbF, hbFi) then c = c + 1 end; task.wait(0.15)
             end
         end
-        ntfy(("High: %d"):format(c), c>0 and C.gr or C.gd)
+        ntfy(("Grabbed: %d"):format(c), c>0 and C.gr or C.gd)
         if updList then updList() end
     end)
 end, qOrd); qOrd = qOrd + 1
 
-sec(tabQuick, "Success Stats", "📊", qOrd, C.gr); qOrd = qOrd + 1
-local succL = mk("TextLabel", {Size=UDim2.new(1,0,0,50), BackgroundColor3=C.bgD, BorderSizePixel=0,
-    Text="no data", TextColor3=C.t, Font=Enum.Font.Code, TextSize=9,
-    TextXAlignment=Enum.TextXAlignment.Left, TextYAlignment=Enum.TextYAlignment.Top,
-    TextWrapped=true, RichText=true, LayoutOrder=qOrd, ZIndex=3}, tabQuick)
-rnd(succL, 5); stk(succL, C.gr, 1, 0.5); pd(succL, 5); qOrd = qOrd + 1
+btn(tabQuick, "🧹 Clear progress", C.rd, function()
+    S.Prog = {}; S.Dead = {}; S.Fail = {}
+    if updList then updList() end
+    ntfy("Progress cleared", C.rd)
+end, qOrd); qOrd = qOrd + 1
 
-task.spawn(function()
-    while true do
-        task.wait(1.5)
-        if not gui or not gui.Parent then break end
-        pcall(function()
-            local ls = {}; local ks = {}
-            for k in pairs(S.Succ) do table.insert(ks, k) end
-            table.sort(ks)
-            if #ks == 0 then succL.Text = "no data" else
-                for _, k in ipairs(ks) do
-                    local s = S.Succ[k]; local t = 0
-                    for _, c in pairs(s) do t = t + c end
-                    local p = {}
-                    for m, c in pairs(s) do table.insert(p, ("%s:%d%%"):format(m, math.floor(c/t*100))) end
-                    table.insert(ls, ("%s — %d [%s]"):format(k, t, table.concat(p, " ")))
-                end
-                local d = 0; for _ in pairs(S.Dead) do d = d + 1 end
-                if d > 0 then table.insert(ls, ("💀 Dead: %d"):format(d)) end
-                succL.Text = table.concat(ls, "\n")
-            end
-        end)
-    end
-end)
-
-local admOrd = 1
-sec(tabAdmin, "Movement", "⚡", admOrd, C.gd); admOrd = admOrd + 1
-local spS, jpS
-tgl(tabAdmin, "Speedhack", S.Sp.on, function(on) setSp(on, (spS and spS.Value) or S.Sp.v) end, admOrd); admOrd = admOrd + 1
-spS = sld(tabAdmin, "WalkSpeed", 16, 1000, S.Sp.v, function(v)
+-- ═══════════ ADMIN TAB ═══════════
+local aOrd = 1
+sec(tabAdmin, "Movement", "🏃", aOrd, C.ac); aOrd = aOrd + 1
+tgl(tabAdmin, "Speedhack", S.Sp.on, function(on)
+    setSp(on, S.Sp.v); logIt(on and "Speed ON" or "Speed OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
+sld(tabAdmin, "WalkSpeed", 16, 1000, S.Sp.v, function(v)
     S.Sp.v = math.floor(v); if S.Sp.on then setSp(true, S.Sp.v) end
-end, admOrd); admOrd = admOrd + 1
-tgl(tabAdmin, "Jumphack", S.Jp.on, function(on) setJp(on, (jpS and jpS.Value) or S.Jp.v) end, admOrd); admOrd = admOrd + 1
-jpS = sld(tabAdmin, "JumpPower", 50, 1000, S.Jp.v, function(v)
+end, aOrd); aOrd = aOrd + 1
+
+tgl(tabAdmin, "Jumphack", S.Jp.on, function(on)
+    setJp(on, S.Jp.v); logIt(on and "Jump ON" or "Jump OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
+sld(tabAdmin, "JumpPower", 50, 1000, S.Jp.v, function(v)
     S.Jp.v = math.floor(v); if S.Jp.on then setJp(true, S.Jp.v) end
-end, admOrd); admOrd = admOrd + 1
-tgl(tabAdmin, "Fly [F6]", S.Fl.on, function(on) S.Fl.on=on; if on then sFly() else stFly() end end, admOrd); admOrd = admOrd + 1
-sld(tabAdmin, "Fly speed", 10, 500, S.Fl.v, function(v) S.Fl.v = math.floor(v) end, admOrd); admOrd = admOrd + 1
+end, aOrd); aOrd = aOrd + 1
 
-sec(tabAdmin, "Health", "❤", admOrd, C.rd); admOrd = admOrd + 1
-tgl(tabAdmin, "Godmode", S.Gd, function(on) S.Gd=on; if on then sGod() else stGod() end end, admOrd); admOrd = admOrd + 1
+sec(tabAdmin, "Flight", "🕊", aOrd, C.cy); aOrd = aOrd + 1
+local flyTgl = tgl(tabAdmin, "Fly [F6]", S.Fl.on, function(on)
+    if on then sFly() else stFly() end
+    logIt(on and "Fly ON" or "Fly OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
+sld(tabAdmin, "Fly speed", 10, 500, S.Fl.v, function(v) S.Fl.v = math.floor(v) end, aOrd); aOrd = aOrd + 1
 
-sec(tabAdmin, "Stealth", "👻", admOrd, C.cy); admOrd = admOrd + 1
-local ncT = tgl(tabAdmin, "Noclip [F2]", S.NC, function(on) if on then sNC() else stNC() end end, admOrd); admOrd = admOrd + 1
-local ivT = tgl(tabAdmin, "Invisible [F7]", S.Iv, function(on) if on then sInv() else stInv() end end, admOrd); admOrd = admOrd + 1
-tgl(tabAdmin, "Anti-Void", S.AV, function(on) if on then sAV() else stAV() end end, admOrd); admOrd = admOrd + 1
-tgl(tabAdmin, "Anti-Ragdoll", S.AR, function(on) if on then sAR() else stAR() end end, admOrd); admOrd = admOrd + 1
+sec(tabAdmin, "Stealth", "👻", aOrd, C.n); aOrd = aOrd + 1
+local ncTgl = tgl(tabAdmin, "Noclip [F2]", S.NC, function(on)
+    if on then sNC() else stNC() end
+    logIt(on and "Noclip ON" or "Noclip OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
+local ivTgl = tgl(tabAdmin, "Invisible [F7]", S.Iv, function(on)
+    if on then sInv() else stInv() end
+    logIt(on and "Invis ON" or "Invis OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
+tgl(tabAdmin, "Anti-Ragdoll", S.AR, function(on)
+    if on then sAR() else stAR() end
+end, aOrd); aOrd = aOrd + 1
 
-sec(tabAdmin, "Light", "💡", admOrd, C.gd); admOrd = admOrd + 1
-local fbT = tgl(tabAdmin, "Fullbright [F10]", S.FB, function(on) if on then sFB() else stFB() end end, admOrd); admOrd = admOrd + 1
+sec(tabAdmin, "Visual", "💡", aOrd, C.gd); aOrd = aOrd + 1
+local fbTgl = tgl(tabAdmin, "Fullbright [F10]", S.FB, function(on)
+    if on then sFB() else stFB() end
+    logIt(on and "FB ON" or "FB OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
+local pespTgl = tgl(tabAdmin, "ESP Players [F8]", S.PESP.on, function(on)
+    if on then sPESP() else stPESP() end
+    logIt(on and "ESP players ON" or "ESP players OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
 
-sec(tabAdmin, "Camera", "🎥", admOrd, C.ac); admOrd = admOrd + 1
-local fcT = tgl(tabAdmin, "Freecam [F11]", S.FC.on, function(on) if on then sFC() else stFC() end end, admOrd); admOrd = admOrd + 1
-tgl(tabAdmin, "Click TP", S.CTP, function(on) if on then sCTP() else stCTP() end end, admOrd); admOrd = admOrd + 1
+sec(tabAdmin, "Camera", "🎥", aOrd, C.ac); aOrd = aOrd + 1
+local fcTgl = tgl(tabAdmin, "Freecam [F11]", S.FC.on, function(on)
+    if on then sFC() else stFC() end
+    logIt(on and "Freecam ON" or "Freecam OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
+local ctpTgl = tgl(tabAdmin, "Click TP", S.CTP, function(on)
+    if on then sCTP() else stCTP() end
+    logIt(on and "ClickTP ON" or "ClickTP OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
 
-sec(tabAdmin, "Players", "👥", admOrd, C.n); admOrd = admOrd + 1
-local peT = tgl(tabAdmin, "ESP Players [F8]", S.PESP.on, function(on) if on then sPESP() else stPESP() end end, admOrd); admOrd = admOrd + 1
-
-local pSc = mk("ScrollingFrame", {Size=UDim2.new(1,0,0,100), BackgroundColor3=C.bgD, BorderSizePixel=0,
-    CanvasSize=UDim2.new(0,0,0,0), ScrollBarThickness=2, ScrollBarImageColor3=C.ac,
-    LayoutOrder=admOrd, ZIndex=3}, tabAdmin)
-rnd(pSc, 6); stk(pSc, C.br, 1, 0.5); pd(pSc, 4)
-pcall(function() pSc.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
-mk("UIListLayout", {SortOrder=Enum.SortOrder.LayoutOrder, Padding=UDim.new(0,2)}, pSc)
-admOrd = admOrd + 1
-
-local function refPlayers()
-    for _, c in ipairs(pSc:GetChildren()) do
-        if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
-    end
-    local ls = {}
-    for _, p in ipairs(P:GetPlayers()) do if p ~= LP then table.insert(ls, p) end end
-    if #ls == 0 then
-        local e = mk("Frame", {Size=UDim2.new(1,0,0,22), BackgroundColor3=C.cd2, BorderSizePixel=0, ZIndex=4}, pSc)
-        rnd(e, 4)
-        mk("TextLabel", {Size=UDim2.new(1,-10,1,0), Position=UDim2.new(0,6,0,0), BackgroundTransparency=1,
-            Text="no players", TextColor3=C.dm, Font=Enum.Font.GothamMedium, TextSize=10,
-            TextXAlignment=Enum.TextXAlignment.Left, ZIndex=5}, e)
-        return
-    end
-    for _, plr in ipairs(ls) do
-        local row = mk("Frame", {Size=UDim2.new(1,0,0,22), BackgroundColor3=C.cd2, BorderSizePixel=0, ZIndex=4}, pSc)
-        rnd(row, 4)
-        mk("TextLabel", {Size=UDim2.new(1,-90,0,12), Position=UDim2.new(0,6,0,1), BackgroundTransparency=1,
-            Text=plr.DisplayName or plr.Name, TextColor3=C.t, Font=Enum.Font.GothamBold, TextSize=10,
-            TextXAlignment=Enum.TextXAlignment.Left, TextTruncate=Enum.TextTruncate.AtEnd, ZIndex=5}, row)
-        local dT = "?"
-        if plr.Character then
-            local pr = plr.Character:FindFirstChild("HumanoidRootPart")
-            local mr = gR()
-            if pr and mr then dT = ("%.0fm"):format((pr.Position - mr.Position).Magnitude) end
-        end
-        mk("TextLabel", {Size=UDim2.new(1,-90,0,10), Position=UDim2.new(0,6,0,11), BackgroundTransparency=1,
-            Text="@"..plr.Name.." · "..dT, TextColor3=C.dm, Font=Enum.Font.GothamMedium, TextSize=8,
-            TextXAlignment=Enum.TextXAlignment.Left, ZIndex=5}, row)
-        local tpB = mk("TextButton", {Size=UDim2.new(0,36,0,16), Position=UDim2.new(1,-78,0.5,-8),
-            BackgroundColor3=C.cy, BackgroundTransparency=0.8, BorderSizePixel=0, Text="TP",
-            TextColor3=Color3.new(1,1,1), Font=Enum.Font.GothamBold, TextSize=9,
-            AutoButtonColor=false, Active=true, ZIndex=5}, row)
-        rnd(tpB, 4); stk(tpB, C.cy, 1, 0.3)
-        tpB.MouseButton1Click:Connect(function() pcall(function() tpP(plr) end) end)
-        local spB = mk("TextButton", {Size=UDim2.new(0,42,0,16), Position=UDim2.new(1,-40,0.5,-8),
-            BackgroundColor3=C.ac, BackgroundTransparency=0.8, BorderSizePixel=0, Text="Spec",
-            TextColor3=Color3.new(1,1,1), Font=Enum.Font.GothamBold, TextSize=8,
-            AutoButtonColor=false, Active=true, ZIndex=5}, row)
-        rnd(spB, 4); stk(spB, C.ac, 1, 0.3)
-        spB.MouseButton1Click:Connect(function()
-            pcall(function()
-                if S.Spec.tgt == plr then stSpec(); ntfy("Spec off", C.gd)
-                else sSpec(plr); ntfy("Spec → "..plr.DisplayName, C.cy) end
-            end)
-        end)
-    end
-end
-refPlayers()
-task.spawn(function()
-    while true do task.wait(3); if gui and gui.Parent then pcall(refPlayers) else break end end
-end)
-
-btn(tabAdmin, "🔄 Fling nearby", C.or, function() local n = flng(); logIt(("fling %d"):format(n), C.or) end, admOrd); admOrd = admOrd + 1
-
-sec(tabAdmin, "Char", "🧍", admOrd, C.gr); admOrd = admOrd + 1
-sld(tabAdmin, "Size", 0.5, 5, S.CS.v, function(v)
-    S.CS.v = v; if S.CS.on then aCS() end
-end, admOrd, 2); admOrd = admOrd + 1
-tgl(tabAdmin, "Active Scale", S.CS.on, function(on) if on then sCS() else stCS() end end, admOrd); admOrd = admOrd + 1
-
-sec(tabAdmin, "Utils", "🛡", C.ac); admOrd = admOrd + 1
-tgl(tabAdmin, "AFK mode", S.AFK, function(on)
+sec(tabAdmin, "Safety", "🛡", aOrd, C.gr); aOrd = aOrd + 1
+tgl(tabAdmin, "Anti-Void", S.AV, function(on)
+    if on then sAV() else stAV() end
+end, aOrd); aOrd = aOrd + 1
+tgl(tabAdmin, "Godmode", S.Gd, function(on)
+    S.Gd = on; if on then sGod() else stGod() end
+end, aOrd); aOrd = aOrd + 1
+tgl(tabAdmin, "AFK", S.AFK, function(on)
     S.AFK = on
     if on then
-        if S.afkThread then pcall(function() task.cancel(S.afkThread) end) end
-        S.afkThread = task.spawn(function()
+        if _G.K548.a then pcall(function() task.cancel(_G.K548.a) end) end
+        _G.K548.a = task.spawn(function()
             while S.AFK do
                 pcall(function()
                     local vu = game:GetService("VirtualUser")
@@ -1956,110 +1892,85 @@ tgl(tabAdmin, "AFK mode", S.AFK, function(on)
                 task.wait(200)
             end
         end)
-        _G.K548.a = S.afkThread
     else
-        if S.afkThread then pcall(function() task.cancel(S.afkThread) end); S.afkThread = nil end
-        _G.K548.a = nil
+        if _G.K548.a then pcall(function() task.cancel(_G.K548.a) end); _G.K548.a = nil end
     end
-end, admOrd); admOrd = admOrd + 1
+end, aOrd); aOrd = aOrd + 1
 
-btn(tabAdmin, "🧹 Reset ALL", C.rd, function()
-    S.Prog = {}; S.Succ = {}; S.Fail = {}; S.Dead = {}
-    if updList then updList() end; ntfy("Reset", C.rd)
-end, admOrd); admOrd = admOrd + 1
+sec(tabAdmin, "Character", "🧍", aOrd, C.pk); aOrd = aOrd + 1
+local csTgl = tgl(tabAdmin, "Char scale", S.CS.on, function(on)
+    if on then sCS() else stCS() end
+    logIt(on and "Scale ON" or "Scale OFF", on and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
+sld(tabAdmin, "Scale (0.5-5)", 0.5, 5, S.CS.v, function(v)
+    S.CS.v = v; if S.CS.on then aCS() end
+end, aOrd, 2); aOrd = aOrd + 1
 
-sec(tabAdmin, "Keys", "⌨", admOrd, C.dm); admOrd = admOrd + 1
-bdg(tabAdmin, "F2 NC · F6 Fly · F7 Inv · F8 ESP · F10 FB · F11 FC", C.dm, admOrd, 16); admOrd = admOrd + 1
-bdg(tabAdmin, "F1 Min · F3 Scan · F4 Farm · F9 Quick · L Spawn", C.dm, admOrd, 16); admOrd = admOrd + 1
+sec(tabAdmin, "Players", "👥", aOrd, C.n); aOrd = aOrd + 1
+btn(tabAdmin, "🔄 Fling nearby (r=30)", C.or, function()
+    local n = flng()
+    logIt(("Fling: %d"):format(n), n > 0 and C.gr or C.gd)
+end, aOrd); aOrd = aOrd + 1
 
-trk("hk", U.InputBegan:Connect(function(i, gp)
-    if gp then return end
-    if i.KeyCode == Enum.KeyCode.F1 then pcall(function() setMin(not S.min) end) end
-    if i.KeyCode == Enum.KeyCode.F2 then pcall(function()
-        if S.NC then stNC(); if ncT then ncT.Set(false, false) end
-        else sNC(); if ncT then ncT.Set(true, false) end end
-    end) end
-    if i.KeyCode == Enum.KeyCode.F3 then pcall(doScan) end
-    if i.KeyCode == Enum.KeyCode.F4 then pcall(function() swTab("farm") end) end
-    if i.KeyCode == Enum.KeyCode.F6 then pcall(function()
-        S.Fl.on = not S.Fl.on; if S.Fl.on then sFly() else stFly() end
-    end) end
-    if i.KeyCode == Enum.KeyCode.F7 then pcall(function()
-        if S.Iv then stInv(); if ivT then ivT.Set(false, false) end
-        else sInv(); if ivT then ivT.Set(true, false) end end
-    end) end
-    if i.KeyCode == Enum.KeyCode.F8 then pcall(function()
-        if S.PESP.on then stPESP(); if peT then peT.Set(false, false) end
-        else sPESP(); if peT then peT.Set(true, false) end end
-    end) end
-    if i.KeyCode == Enum.KeyCode.F9 then pcall(function() swTab("quick") end) end
-    if i.KeyCode == Enum.KeyCode.F10 then pcall(function()
-        if S.FB then stFB(); if fbT then fbT.Set(false, false) end
-        else sFB(); if fbT then fbT.Set(true, false) end end
-    end) end
-    if i.KeyCode == Enum.KeyCode.F11 then pcall(function()
-        if S.FC.on then stFC(); if fcT then fcT.Set(false, false) end
-        else sFC(); if fcT then fcT.Set(true, false) end end
-    end) end
-    if i.KeyCode == Enum.KeyCode.L then pcall(function()
-        if not S.Spawn then autoSP() end
-        if not S.Spawn then ntfy("no spawn", C.gd); return end
-        if forceSP(false, false, "L") then logIt("L → spawn", C.cy) end
-    end) end
-    if i.KeyCode == Enum.KeyCode.Escape then pcall(closeLocDD); pcall(closeSortDD) end
-end))
+sec(tabAdmin, "Hotkeys", "⌨", aOrd, C.dm); aOrd = aOrd + 1
+bdg(tabAdmin, "F1 Min · F2 NC · F3 Scan · F6 Fly · F7 Inv", C.dm, aOrd, 18); aOrd = aOrd + 1
+bdg(tabAdmin, "F8 ESP · F10 FB · F11 FC · L → Spawn", C.dm, aOrd, 18); aOrd = aOrd + 1
 
+-- ═══════════ LOADING OVERLAY ═══════════
 local loadOv = mk("Frame", {Size=UDim2.new(1,0,1,0), Position=UDim2.new(0,0,0,0),
-    BackgroundColor3=Color3.fromRGB(0,0,0), BackgroundTransparency=0.4,
-    BorderSizePixel=0, ZIndex=200, Visible=false}, gui)
-local loadCd = mk("Frame", {Size=UDim2.new(0,260,0,120), Position=UDim2.new(0.5,-130,0.5,-60),
+    BackgroundColor3=Color3.new(0,0,0), BackgroundTransparency=0.5, BorderSizePixel=0,
+    ZIndex=200, Visible=false}, gui)
+local loadCard = mk("Frame", {Size=UDim2.new(0, 280, 0, 90), Position=UDim2.new(0.5,-140,0.5,-45),
     BackgroundColor3=C.bg, BorderSizePixel=0, ZIndex=201}, loadOv)
-rnd(loadCd, 10); stk(loadCd, C.ac, 1.5, 0)
-mk("TextLabel", {Size=UDim2.new(1,-20,0,18), Position=UDim2.new(0,10,0,10), BackgroundTransparency=1,
-    Text="🔍 Scanning...", TextColor3=C.t, Font=Enum.Font.GothamBlack, TextSize=13,
-    TextXAlignment=Enum.TextXAlignment.Left, ZIndex=203}, loadCd)
-local loadPB = mk("Frame", {Size=UDim2.new(1,-20,0,6), Position=UDim2.new(0,10,0,36),
-    BackgroundColor3=C.bgD, BorderSizePixel=0, ZIndex=203}, loadCd)
-rnd(loadPB, 3)
-local loadPF = mk("Frame", {Size=UDim2.new(0,0,1,0), BackgroundColor3=C.gr, BorderSizePixel=0, ZIndex=204}, loadPB)
-rnd(loadPF, 3); gr(loadPF, C.gr, C.cy, 0)
-local loadCnt = mk("TextLabel", {Size=UDim2.new(1,-20,0,12), Position=UDim2.new(0,10,0,50), BackgroundTransparency=1,
-    Text="0 / 0", TextColor3=C.t, Font=Enum.Font.GothamBold, TextSize=10,
-    TextXAlignment=Enum.TextXAlignment.Left, ZIndex=203}, loadCd)
-local loadFnd = mk("TextLabel", {Size=UDim2.new(1,-20,0,12), Position=UDim2.new(0,10,0,64), BackgroundTransparency=1,
-    Text="Found: 0", TextColor3=C.gd, Font=Enum.Font.GothamBold, TextSize=10,
-    TextXAlignment=Enum.TextXAlignment.Left, ZIndex=203}, loadCd)
-local loadBrk = mk("TextLabel", {Size=UDim2.new(1,-20,0,12), Position=UDim2.new(0,10,0,80), BackgroundTransparency=1,
-    Text="", TextColor3=C.cy, Font=Enum.Font.GothamMedium, TextSize=9,
-    TextXAlignment=Enum.TextXAlignment.Left, ZIndex=203}, loadCd)
+rnd(loadCard, 8); stk(loadCard, C.ac, 1.5, 0)
+mk("TextLabel", {Size=UDim2.new(1,-20,0,22), Position=UDim2.new(0,10,0,8),
+    BackgroundTransparency=1, Text="🔍 Scanning...", TextColor3=C.t,
+    Font=Enum.Font.GothamBlack, TextSize=13, ZIndex=202}, loadCard)
+local lpBg = mk("Frame", {Size=UDim2.new(1,-20,0,8), Position=UDim2.new(0,10,0,38),
+    BackgroundColor3=C.bgD, BorderSizePixel=0, ZIndex=202}, loadCard)
+rnd(lpBg, 4)
+local loadFill = mk("Frame", {Size=UDim2.new(0,0,1,0), BackgroundColor3=C.gr, BorderSizePixel=0, ZIndex=203}, lpBg)
+rnd(loadFill, 4); gr(loadFill, C.gr, C.cy, 0)
+local lpCnt = mk("TextLabel", {Size=UDim2.new(1,-20,0,16), Position=UDim2.new(0,10,0,50),
+    BackgroundTransparency=1, Text="", TextColor3=C.t2, Font=Enum.Font.GothamBold,
+    TextSize=9, TextXAlignment=Enum.TextXAlignment.Left, ZIndex=202}, loadCard)
 
-local function showLO()
-    pcall(function()
-        loadOv.Visible = true; loadPF.Size = UDim2.new(0,0,1,0); loadCnt.Text="0 / 0"
-        loadFnd.Text = "Found: 0"; loadBrk.Text = ""
+local function showLoad()
+    loadOv.Visible = true
+    loadFill.Size = UDim2.new(0, 0, 1, 0)
+    lpCnt.Text = "0 / 0"
+end
+local function hideLoad() loadOv.Visible = false end
+local function updProg(i, t, f)
+    if not loadOv.Visible then return end
+    local p = t > 0 and (i / t) or 0
+    loadFill.Size = UDim2.new(p, 0, 1, 0)
+    lpCnt.Text = ("%d / %d — found %d"):format(i, t, f)
+end
+
+-- ═══════════ doScan ═══════════
+doScan = function()
+    if S.Pf.ms > 0 and S.St.obj > 0 then
+        -- scan in flight guard not strict, allow re-scan
+    end
+    showLoad()
+    task.spawn(function()
+        local n = scan(function(i, t, f) updProg(i, t, f) end)
+        hideLoad()
+        if updList then updList() end
+        if updLocTrig then updLocTrig() end
+        if rebuildLoc then rebuildLoc() end
+        if updSpawnB then updSpawnB() end
+        if S.IESP.on and refIESP then refIESP() end
+        ntfy(("Found %d"):format(n), n > 0 and C.gr or C.gd)
+        logIt(("Scan: %d items"):format(n), C.cy)
     end)
 end
-local function updLO(i, t, f)
-    pcall(function()
-        local p = t > 0 and i/t or 0
-        loadPF.Size = UDim2.new(p,0,1,0)
-        loadCnt.Text = ("%d/%d (%.0f%%)"):format(i, t, p*100)
-        loadFnd.Text = "Found: "..f
-        local bk = S.St.bk
-        loadBrk.Text = ("🍎%d 🥚%d 🔘%d 👆%d 🛠%d 👋%d ✨%d"):format(
-            bk.fruit or 0, bk.egg or 0, bk.prompt or 0, bk.click or 0, bk.tool or 0, bk.touch or 0, bk.moving or 0)
-    end)
-end
-local function hideLO() pcall(function() loadOv.Visible = false end) end
 
-local function adn(it)
-    local o = it.obj; if not o or not o.Parent then return nil end
-    if o:IsA("BasePart") then return o end
-    if o:IsA("Model") then return o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart") end
-    if o:IsA("Tool") then return o:FindFirstChild("Handle") or o:FindFirstChildWhichIsA("BasePart") end
-    return nil
-end
+-- Wire scan button
+scBtn.MouseButton1Click:Connect(function() pcall(doScan) end)
 
+-- ═══════════ refIESP ═══════════
 refIESP = function()
     for _, h in pairs(S.IESP.h) do if h and h.Parent then pcall(function() h:Destroy() end) end end
     S.IESP.h = {}
@@ -2067,80 +1978,115 @@ refIESP = function()
     S.IESP.b = {}
     if not S.IESP.on then return end
     for _, it in ipairs(S.Items) do
-        if not it.obj or not it.obj.Parent then continue end
-        local ki = KIND[it.k] or KIND.prompt
-        local tk = S.Prog[it.key] == true
-        local h = Instance.new("Highlight")
-        h.FillColor = tk and C.gr or (it.nw and C.cy or ki.c)
-        h.OutlineColor = it.cont and C.rd or C.gd
-        h.FillTransparency = 0.55; h.OutlineTransparency = 0
-        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-        h.Adornee = it.obj
-        local p = false; pcall(function() h.Parent = game:GetService("CoreGui"); p=true end)
-        if not p then pcall(function() h.Parent = PG end) end
-        S.IESP.h[it.key] = h
-        local ad = adn(it)
-        if ad and ad:IsA("BasePart") then
-            local bg = Instance.new("BillboardGui")
-            bg.Adornee = ad; bg.Size = UDim2.new(0, 90, 0, 24)
-            bg.AlwaysOnTop = true; bg.StudsOffset = Vector3.new(0, 2.5, 0)
-            bg.MaxDistance = 400; bg.LightInfluence = 0
-            local nl = Instance.new("TextLabel")
-            nl.Size = UDim2.new(1,0,0.55,0); nl.BackgroundTransparency = 1
-            nl.Text = (it.nw and "🆕 " or "")..it.name
-            nl.TextColor3 = tk and C.gr or (it.cont and C.rd or ki.c)
-            nl.TextStrokeTransparency = 0; nl.TextStrokeColor3 = Color3.new(0,0,0)
-            nl.Font = Enum.Font.GothamBold; nl.TextSize = 9
-            nl.TextTruncate = Enum.TextTruncate.AtEnd; nl.Parent = bg
-            local dl = Instance.new("TextLabel")
-            dl.Size = UDim2.new(1,0,0.45,0); dl.Position = UDim2.new(0,0,0.55,0)
-            dl.BackgroundTransparency = 1
-            dl.Text = fd(it.dist).."  p"..(it.pr or 0)
-            dl.TextColor3 = C.cy
-            dl.TextStrokeTransparency = 0; dl.TextStrokeColor3 = Color3.fromRGB(0,0,0)
-            dl.Font = Enum.Font.GothamBold; dl.TextSize = 8; dl.Parent = bg
-            bg.Parent = gui
-            S.IESP.b[it.key] = bg
+        if it.obj and it.obj.Parent then
+            local ki = KIND[it.k] or KIND.prompt
+            local hl = Instance.new("Highlight")
+            hl.FillColor = ki.c
+            hl.OutlineColor = Color3.new(1, 1, 1)
+            hl.FillTransparency = 0.6
+            hl.OutlineTransparency = 0.3
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Adornee = it.obj
+            local ok = false
+            pcall(function() hl.Parent = game:GetService("CoreGui"); ok = true end)
+            if not ok then pcall(function() hl.Parent = PG end) end
+            S.IESP.h[it.key] = hl
+
+            local part = it.obj:IsA("BasePart") and it.obj or (it.obj.PrimaryPart or it.obj:FindFirstChildWhichIsA("BasePart"))
+            if part then
+                local bb = Instance.new("BillboardGui")
+                bb.Name = "IESP_BB"
+                bb.Size = UDim2.new(0, 120, 0, 32)
+                bb.StudsOffset = Vector3.new(0, 4, 0)
+                bb.AlwaysOnTop = true
+                bb.Adornee = part
+                bb.Parent = PG
+                local nl = Instance.new("TextLabel")
+                nl.Size = UDim2.new(1, 0, 0.65, 0)
+                nl.BackgroundTransparency = 1
+                nl.Text = ki.i .. " " .. it.name
+                nl.TextColor3 = ki.c
+                nl.TextStrokeTransparency = 0
+                nl.TextStrokeColor3 = Color3.new(0, 0, 0)
+                nl.Font = Enum.Font.GothamBlack
+                nl.TextSize = 11
+                nl.Parent = bb
+                local dl = Instance.new("TextLabel")
+                dl.Size = UDim2.new(1, 0, 0.35, 0)
+                dl.Position = UDim2.new(0, 0, 0.65, 0)
+                dl.BackgroundTransparency = 1
+                dl.Text = fd(it.dist or 0)
+                dl.TextColor3 = Color3.fromRGB(200, 200, 200)
+                dl.TextStrokeTransparency = 0
+                dl.TextStrokeColor3 = Color3.new(0, 0, 0)
+                dl.Font = Enum.Font.GothamBold
+                dl.TextSize = 9
+                dl.Parent = bb
+                S.IESP.b[it.key] = bb
+            end
         end
     end
 end
 
-doScan = function()
-    showLO()
-    task.spawn(function()
-        local n = scan(function(i, t, f) updLO(i, t, f) end)
-        hideLO()
-        if updList then updList() end
-        if rebuildLoc then rebuildLoc() end
-        if updLocTrig then updLocTrig() end
-        if S.IESP.on then refIESP() end
-        local nc = 0; for _ in pairs(S.New) do nc = nc + 1 end
-        ntfy(("Found %d · 🆕%d · -%d · %d locs"):format(n, nc, S.Gone, S.St.locs), n>0 and C.gr or C.gd)
-        logIt(("scan %.0fms · %d items · %d new"):format(S.Pf.ms, n, nc), C.cy)
-    end)
-end
-scBtn.MouseButton1Click:Connect(function() pcall(doScan) end)
+-- ═══════════ HOTKEYS ═══════════
+trk("hk", U.InputBegan:Connect(function(i, gp)
+    if gp then return end
+    if i.KeyCode == Enum.KeyCode.F1 then pcall(function() setMin(not S.min) end) end
+    if i.KeyCode == Enum.KeyCode.F2 then pcall(function()
+        if S.NC then stNC(); if ncTgl then ncTgl.Set(false, false) end
+        else sNC(); if ncTgl then ncTgl.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F3 then pcall(doScan) end
+    if i.KeyCode == Enum.KeyCode.F4 then pcall(function() swTab("farm") end) end
+    if i.KeyCode == Enum.KeyCode.F5 then pcall(function() swTab("admin") end) end
+    if i.KeyCode == Enum.KeyCode.F6 then pcall(function()
+        if S.Fl.on then stFly(); if flyTgl then flyTgl.Set(false, false) end
+        else sFly(); if flyTgl then flyTgl.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F7 then pcall(function()
+        if S.Iv then stInv(); if ivTgl then ivTgl.Set(false, false) end
+        else sInv(); if ivTgl then ivTgl.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F8 then pcall(function()
+        if S.PESP.on then stPESP(); if pespTgl then pespTgl.Set(false, false) end
+        else sPESP(); if pespTgl then pespTgl.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F10 then pcall(function()
+        if S.FB then stFB(); if fbTgl then fbTgl.Set(false, false) end
+        else sFB(); if fbTgl then fbTgl.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.F11 then pcall(function()
+        if S.FC.on then stFC(); if fcTgl then fcTgl.Set(false, false) end
+        else sFC(); if fcTgl then fcTgl.Set(true, false) end end
+    end) end
+    if i.KeyCode == Enum.KeyCode.L then pcall(function()
+        if not S.Spawn then autoSP() end
+        if not S.Spawn then ntfy("no spawn", C.gd); return end
+        if forceSP(false, false, "L") then logIt("⌨ L → spawn", C.cy) end
+    end) end
+end))
 
+-- ═══════════ BOOT RESTORE ═══════════
 task.delay(0.3, function()
-    if not S.Spawn then
-        if autoSP() then pcall(updSpawnB); logIt("📍 spawn auto", C.gr)
-        else logIt("📍 no spawn", C.gd) end
-    else pcall(updSpawnB) end
+    if S.Gd then sGod() end
     if S.Sp.on then setSp(true, S.Sp.v) end
     if S.Jp.on then setJp(true, S.Jp.v) end
     if S.Fl.on then sFly() end
-    if S.Gd then sGod() end
-    if S.IESP.on then sIESP() end
-    if S.Mon.on then startMon() end
-    if updSortTrig then updSortTrig() end
-    if updLocTrig then updLocTrig() end
-    if refMonUI then refMonUI() end
+    if S.NC then sNC() end
+    if S.Iv then sInv() end
+    if S.FB then sFB() end
+    if S.CS.on then sCS() end
+    if S.PESP.on then sPESP() end
+    if S.FC.on then sFC() end
+    if S.CTP then sCTP() end
+    if S.AV then sAV() end
+    if S.AR then sAR() end
 end)
 
+-- ═══════════ OPEN ANIMATION ═══════════
 win.Size = UDim2.new(0, 0, 0, 0)
 tw(win, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
     {Size = UDim2.new(0, WW, 0, WH)})
 
-logIt("Kaisar v54.8 compact ready", C.cy)
-logIt("All features preserved", C.gr)
-print("[K548] DONE")
+logIt("Kaisar v54.8 ready", C.cy)
+logIt("F3 scan · F2 noclip · F6 fly · L spawn", C.dm)
