@@ -1,15 +1,13 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v55.0 — deep scanner + autofarm + redesigned UI
--- NEW: category-based scanning (collectibles, tools, interactables, NPCs, locations)
--- NEW: AutoFarm loop — automatically grabs nearby items and returns to spawn
--- NEW: Redesigned compact UI with tabbed layout, live diagnostics, and search
--- IMPROVED: Scanner yields every 200 items, uses CollectionService + Workspace
--- IMPROVED: ESP uses Drawing API where available, fallback to Highlight/Billboard
--- FIXED: All v54.1 features preserved (fly, noclip, godmode, ESP, etc.)
+-- Kaisar Lite v56.0
+-- CHANGED: new theme (slate + cyan), full location paths, non-blocking scan
+-- CHANGED: ESP cap 150 + yield every 15, list cap 150 + yield every 20 + debounce
+-- CHANGED: scan flags (ScanRunning/ScanComplete) block double-run, post-work in spawn
+-- KEPT: all v55.0 features (AutoFarm, deep scan, Drawing ESP, NPC/location detect)
 
 -- ═══════════ RE-INJECT GUARD ═══════════
-if _G.__KAISAR_V550 then
-    local prev = _G.__KAISAR_V550
+if _G.__KAISAR_V560 then
+    local prev = _G.__KAISAR_V560
     for _, c in pairs(prev._conns or {}) do
         pcall(function() c:Disconnect() end)
     end
@@ -61,6 +59,8 @@ local ok, err = pcall(function()
 
 -- ═══════════ STATE ═══════════
 local S = {
+    ScanRunning = false,
+    ScanComplete = false,
     Speed={on=false, val=100}, Jump={on=false, val=300},
     God=false, AFK=true, afkThread=nil,
     Fly={on=false, speed=50},
@@ -89,11 +89,10 @@ local S = {
     Minimized=false, CompactUI=false, ActiveTab="farm",
     WinX=0, WinY=0, WinXSaved=false, WinYSaved=false,
     Debug=true,
-    -- NEW: AutoFarm state
     AutoFarm={on=false, mode="all", delay=0.15, thread=nil},
 }
 
-_G.__KAISAR_V550 = { _conns = S._conns, _gui = nil, _afkThread = nil, _autoFarmThread = nil }
+_G.__KAISAR_V560 = { _conns = S._conns, _gui = nil, _afkThread = nil, _autoFarmThread = nil }
 
 -- ═══════════ CONN REGISTRY ═══════════
 local function track(name, conn)
@@ -148,15 +147,15 @@ local function executorName()
     return "unknown"
 end
 
--- ═══════════ COLORS ═══════════
+-- ═══════════ COLORS — slate + cyan ═══════════
 local C = {
-    bg=Color3.fromRGB(10,10,14), bgDeep=Color3.fromRGB(6,6,10), card=Color3.fromRGB(20,20,28),
-    card2=Color3.fromRGB(28,28,40), hover=Color3.fromRGB(46,46,66),
-    accent=Color3.fromRGB(168,85,247), accent2=Color3.fromRGB(99,102,241), neon=Color3.fromRGB(217,70,239),
-    cyan=Color3.fromRGB(34,211,238), green=Color3.fromRGB(34,197,94), red=Color3.fromRGB(239,68,68),
-    gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
-    text=Color3.fromRGB(240,240,248), text2=Color3.fromRGB(180,180,200),
-    dim=Color3.fromRGB(120,120,140), border=Color3.fromRGB(48,48,68), border2=Color3.fromRGB(64,64,92),
+    bg=Color3.fromRGB(13,16,22), bgDeep=Color3.fromRGB(7,9,13), card=Color3.fromRGB(22,27,36),
+    card2=Color3.fromRGB(30,37,50), hover=Color3.fromRGB(44,54,70),
+    accent=Color3.fromRGB(56,189,248), accent2=Color3.fromRGB(14,165,233), neon=Color3.fromRGB(103,232,249),
+    cyan=Color3.fromRGB(125,211,252), green=Color3.fromRGB(52,211,153), red=Color3.fromRGB(248,113,113),
+    gold=Color3.fromRGB(251,191,36), orange=Color3.fromRGB(251,146,60),
+    text=Color3.fromRGB(226,232,240), text2=Color3.fromRGB(148,163,184),
+    dim=Color3.fromRGB(100,116,139), border=Color3.fromRGB(45,55,72), border2=Color3.fromRGB(58,72,94),
 }
 
 -- ═══════════ UI HELPERS ═══════════
@@ -239,8 +238,8 @@ local function customLower(s)
 end
 
 -- ═══════════ CONFIG PERSISTENCE ═══════════
-local CFG = "kaisar_v550.json"
-local PROG = "kaisar_v550_progress.json"
+local CFG = "kaisar_v560.json"
+local PROG = "kaisar_v560_progress.json"
 
 local function sw(p, d) if API.writefile then pcall(function() writefile(p, d) end) end end
 local function sr(p)
@@ -304,18 +303,17 @@ if S.ScanRange < 1000 then S.ScanRange = 5e8 end
 
 -- ═══════════ KIND DETECT + LOCATION ═══════════
 local KIND_INFO = {
-    fruit={icon="🍎", color=Color3.fromRGB(250,204,21), name="Fruits"},
-    egg={icon="🥚", color=Color3.fromRGB(250,204,21), name="Eggs"},
-    prompt={icon="🔘", color=Color3.fromRGB(34,211,238), name="Prompt"},
-    click={icon="👆", color=Color3.fromRGB(168,85,247), name="Click"},
-    tool={icon="🛠", color=Color3.fromRGB(34,197,94), name="Tool"},
+    fruit={icon="🍎", color=Color3.fromRGB(251,191,36), name="Fruits"},
+    egg={icon="🥚", color=Color3.fromRGB(253,224,71), name="Eggs"},
+    prompt={icon="🔘", color=Color3.fromRGB(56,189,248), name="Prompt"},
+    click={icon="👆", color=Color3.fromRGB(125,211,252), name="Click"},
+    tool={icon="🛠", color=Color3.fromRGB(52,211,153), name="Tool"},
     touch={icon="👋", color=Color3.fromRGB(251,146,60), name="Touch"},
-    npc={icon="👤", color=Color3.fromRGB(239,68,68), name="NPC"},
-    location={icon="📍", color=Color3.fromRGB(99,102,241), name="Location"},
+    npc={icon="👤", color=Color3.fromRGB(248,113,113), name="NPC"},
+    location={icon="📍", color=Color3.fromRGB(14,165,233), name="Location"},
 }
 local PICKABLE_KINDS = {fruit=true, egg=true, prompt=true, click=true, tool=true, touch=true}
 
--- Keyword lists for deep scanning (from open-source scanners)
 local KEYWORDS = {
     collectibles = {"coin","gem","crystal","orb","pickup","collect","loot","token",
         "shard","fragment","star","cash","money","gold","silver","ring","pearl",
@@ -384,7 +382,6 @@ local function detectKind(o)
             return "fruit", "Fruit"
         end
         if isEggStr(o.Name) then return "egg", "egg name" end
-        -- Deep scan: keyword-based classification
         if S.DeepScan then
             if matchKeywords(o.Name, KEYWORDS.collectibles) then return "fruit", "collectible" end
             if matchKeywords(o.Name, KEYWORDS.weapons) then return "tool", "weapon" end
@@ -408,7 +405,6 @@ local function detectKind(o)
                 return "touch", "Touch"
             end
         end
-        -- NPC detection: Model with Humanoid not player
         if o:IsA("Model") and o:FindFirstChildOfClass("Humanoid") then
             local isPlayer = false
             for _, plr in ipairs(Players:GetPlayers()) do
@@ -416,7 +412,6 @@ local function detectKind(o)
             end
             if not isPlayer then return "npc", "NPC" end
         end
-        -- Location detection
         if S.DeepScan and matchKeywords(o.Name, KEYWORDS.locations) then
             return "location", o.Name
         end
@@ -430,27 +425,33 @@ local function detectKind(o)
     return nil
 end
 
+-- ═══════════ FULL LOCATION PATH ═══════════
 local locationCache = setmetatable({}, {__mode = "k"})
 local function getLocation(o)
     local cached = locationCache[o]
     if cached then return cached end
     local parts = {}
     local cur = o.Parent
-    while cur and cur ~= WS and cur ~= game and #parts < 2 do
-        if cur:IsA("Folder") or cur:IsA("Model") then
-            table.insert(parts, 1, cur.Name)
+    local depth = 0
+    while cur and cur ~= WS and cur ~= game and depth < 5 do
+        if cur:IsA("Folder") or cur:IsA("Model") or cur:IsA("Configuration") then
+            local nm = cur.Name
+            if #nm > 0 and not nm:match("^%d+$") and not nm:match("^%-?%d+$") then
+                table.insert(parts, 1, nm)
+            end
         end
         cur = cur.Parent
+        depth = depth + 1
     end
     local result
     if #parts > 0 then
-        result = table.concat(parts, "/")
+        result = table.concat(parts, " / ")
     else
         local p = objPos(o)
         if p then
-            local cx = math.floor(p.X / 1000) * 1000
-            local cz = math.floor(p.Z / 1000) * 1000
-            result = ("Zone %d,%d"):format(cx/1000, cz/1000)
+            local cx = math.floor(p.X / 500) * 500
+            local cz = math.floor(p.Z / 500) * 500
+            result = ("Zone %d,%d"):format(cx/500, cz/500)
         else
             result = "Unknown"
         end
@@ -637,9 +638,8 @@ local function stopFullbright()
     end
 end
 
--- ═══════════ ESP PLAYERS (Drawing API preferred) ═══════════
+-- ═══════════ ESP PLAYERS ═══════════
 local function refreshPlayerESP()
-    -- Clear old drawings
     for _, d in pairs(S.ESPPlayers.drawings) do
         if type(d) == "table" then
             for _, obj in pairs(d) do
@@ -648,7 +648,6 @@ local function refreshPlayerESP()
         end
     end
     S.ESPPlayers.drawings = {}
-    -- Clear old highlights
     for _, hl in pairs(S.ESPPlayers.highlights) do
         if hl and hl.Parent then spcall(function() hl:Destroy() end) end
     end
@@ -659,7 +658,6 @@ local function refreshPlayerESP()
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LP and plr.Character then
             if API.Drawing then
-                -- Drawing API ESP (more performant)
                 local d = {}
                 d.box = Drawing.new("Square")
                 d.box.Thickness = 2
@@ -679,7 +677,6 @@ local function refreshPlayerESP()
                 d.healthBar.Visible = false
                 S.ESPPlayers.drawings[plr] = d
             else
-                -- Fallback to Highlight
                 local hl = Instance.new("Highlight")
                 hl.FillColor = C.red; hl.OutlineColor = C.gold
                 hl.FillTransparency = 0.55; hl.OutlineTransparency = 0
@@ -696,7 +693,6 @@ end
 local function startPlayerESP()
     S.ESPPlayers.on = true
     refreshPlayerESP()
-    -- Update loop for Drawing ESP
     if API.Drawing then
         untrack("espDrawLoop")
         track("espDrawLoop", RunService.RenderStepped:Connect(function()
@@ -754,7 +750,8 @@ track("espPlayerRemoving", Players.PlayerRemoving:Connect(function()
     if S.ESPPlayers.on then task.defer(refreshPlayerESP) end
 end))
 
--- ═══════════ ITEM ESP ═══════════
+-- ═══════════ ITEM ESP (capped + yielded) ═══════════
+local ESP_MAX_ITEMS = 150
 local refreshItemESP
 local function startItemESP()
     S.ItemESP.on = true
@@ -1019,7 +1016,7 @@ local function visualGrabBurst()
     screenPulse(C.green, true)
 end
 
--- ═══════════ FORCE TP SPAWN — INSTANT ═══════════
+-- ═══════════ FORCE TP SPAWN ═══════════
 local function forceTPSpawn(silent, isGrab, channel)
     if not S.SpawnPos then
         if not autoSpawn(silent) then return false end
@@ -1063,7 +1060,7 @@ task.delay(1, function()
     if S.God then startGod() end
 end)
 
--- ═══════════ SCAN ENGINE v8 — DEEP SCAN ═══════════
+-- ═══════════ SCAN ENGINE v9 ═══════════
 local function scanAllProgressive(onProgress)
     local t0 = tick()
     S.Items = {}
@@ -1075,7 +1072,6 @@ local function scanAllProgressive(onProgress)
     local candidates = {}
     local seen = {}
 
-    -- 1. CollectionService tags (fast path)
     spcall(function()
         for _, tag in ipairs(CS:GetTags()) do
             for _, o in ipairs(CS:GetTagged(tag)) do
@@ -1087,7 +1083,6 @@ local function scanAllProgressive(onProgress)
         end
     end)
 
-    -- 2. Workspace descendants (yield every 200)
     local desc_ok, desc = pcall(function() return WS:GetDescendants() end)
     if desc_ok and desc then
         for i, o in ipairs(desc) do
@@ -1163,7 +1158,7 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
--- ═══════════ GRAB + VERIFY v2 ═══════════
+-- ═══════════ GRAB + VERIFY ═══════════
 local function grabAndVerify(o, holdBarFrame, holdBarFill)
     if not o or not o.Parent then return false, "gone" end
     if not isAlive() then return false, "dead" end
@@ -1319,30 +1314,20 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     return false, why
 end
 
--- ═══════════ AUTOFARM LOOP ═══════════
+-- ═══════════ AUTOFARM ═══════════
 local function autoFarmLoop()
     while S.AutoFarm.on do
-        -- Pick next item based on mode
         local target = nil
         for _, item in ipairs(S.Items) do
             if item.obj and item.obj.Parent and not S.Progress[item.key] then
                 if S.AutoFarm.mode == "all" then
                     target = item; break
-                elseif S.AutoFarm.mode == "fruit" and item.kind == "fruit" then
-                    target = item; break
-                elseif S.AutoFarm.mode == "egg" and item.kind == "egg" then
-                    target = item; break
-                elseif S.AutoFarm.mode == "tool" and item.kind == "tool" then
-                    target = item; break
-                elseif S.AutoFarm.mode == "prompt" and item.kind == "prompt" then
-                    target = item; break
-                elseif S.AutoFarm.mode == "click" and item.kind == "click" then
+                elseif S.AutoFarm.mode == item.kind then
                     target = item; break
                 end
             end
         end
         if not target then
-            -- Nothing left — rescan
             scanAllProgressive(nil)
             task.wait(1)
             continue
@@ -1365,7 +1350,7 @@ local function startAutoFarm()
         autoFarmLoop()
         S.AutoFarm.thread = nil
     end)
-    _G.__KAISAR_V550._autoFarmThread = S.AutoFarm.thread
+    _G.__KAISAR_V560._autoFarmThread = S.AutoFarm.thread
 end
 local function stopAutoFarm()
     S.AutoFarm.on = false
@@ -1383,7 +1368,7 @@ gui.DisplayOrder = 100
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 gui.Parent = PlayerGui
 gui.IgnoreGuiInset = true
-_G.__KAISAR_V550._gui = gui
+_G.__KAISAR_V560._gui = gui
 
 tpFlash = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
     BackgroundColor3 = C.cyan, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 150 }, gui)
@@ -1405,7 +1390,6 @@ local function getAdornee(item)
 end
 
 refreshItemESP = function()
-    -- Clear old
     for _, hl in pairs(S.ItemESP.highlights) do
         if hl and hl.Parent then pcall(function() hl:Destroy() end) end
     end
@@ -1414,8 +1398,7 @@ refreshItemESP = function()
         if bb and bb.Parent then pcall(function() bb:Destroy() end) end
     end
     S.ItemESP.billboards = {}
-    -- Clear drawings
-    for _, d in pairs(S.ItemESP.drawings) do
+    for _, d in pairs(S.ItemESP.drawings or {}) do
         if type(d) == "table" then
             for _, obj in pairs(d) do
                 if obj and obj.Remove then pcall(function() obj:Remove() end) end
@@ -1426,12 +1409,20 @@ refreshItemESP = function()
 
     if not S.ItemESP.on then return end
 
+    local candidates = {}
     for _, item in ipairs(S.Items) do
-        if not item.obj or not item.obj.Parent then continue end
+        if item.obj and item.obj.Parent then
+            table.insert(candidates, item)
+        end
+    end
+    table.sort(candidates, function(a, b) return a.dist < b.dist end)
+
+    local created = 0
+    for i, item in ipairs(candidates) do
+        if created >= ESP_MAX_ITEMS then break end
         local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
         local taken = S.Progress[item.key] == true
 
-        -- Highlight (works everywhere)
         local hl = Instance.new("Highlight")
         hl.FillColor = taken and C.green or kInfo.color
         hl.OutlineColor = C.gold
@@ -1444,19 +1435,18 @@ refreshItemESP = function()
         if not parented then pcall(function() hl.Parent = PlayerGui end) end
         S.ItemESP.highlights[item.key] = hl
 
-        -- Billboard for name + distance
         local adornee = getAdornee(item)
         if adornee and adornee:IsA("BasePart") then
             local bg = Instance.new("BillboardGui")
             bg.Adornee = adornee
-            bg.Size = UDim2.new(0, 110, 0, 32)
+            bg.Size = UDim2.new(0, 130, 0, 46)
             bg.AlwaysOnTop = true
-            bg.StudsOffset = Vector3.new(0, 3, 0)
+            bg.StudsOffset = Vector3.new(0, 3.5, 0)
             bg.MaxDistance = 500
             bg.LightInfluence = 0
 
             local nameLbl = Instance.new("TextLabel")
-            nameLbl.Size = UDim2.new(1, 0, 0.6, 0)
+            nameLbl.Size = UDim2.new(1, 0, 0.42, 0)
             nameLbl.Position = UDim2.new(0, 0, 0, 0)
             nameLbl.BackgroundTransparency = 1
             nameLbl.Text = item.name
@@ -1468,9 +1458,22 @@ refreshItemESP = function()
             nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
             nameLbl.Parent = bg
 
+            local locLbl = Instance.new("TextLabel")
+            locLbl.Size = UDim2.new(1, 0, 0.3, 0)
+            locLbl.Position = UDim2.new(0, 0, 0.42, 0)
+            locLbl.BackgroundTransparency = 1
+            locLbl.Text = item.location or "?"
+            locLbl.TextColor3 = C.text2
+            locLbl.TextStrokeTransparency = 0
+            locLbl.TextStrokeColor3 = Color3.fromRGB(0,0,0)
+            locLbl.Font = Enum.Font.GothamMedium
+            locLbl.TextSize = 8
+            locLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            locLbl.Parent = bg
+
             local distLbl = Instance.new("TextLabel")
-            distLbl.Size = UDim2.new(1, 0, 0.4, 0)
-            distLbl.Position = UDim2.new(0, 0, 0.6, 0)
+            distLbl.Size = UDim2.new(1, 0, 0.28, 0)
+            distLbl.Position = UDim2.new(0, 0, 0.72, 0)
             distLbl.BackgroundTransparency = 1
             distLbl.Text = fmtDist(item.dist)
             distLbl.TextColor3 = C.cyan
@@ -1483,13 +1486,16 @@ refreshItemESP = function()
             bg.Parent = gui
             S.ItemESP.billboards[item.key] = bg
         end
+
+        created = created + 1
+        if i % 15 == 0 then task.wait() end
     end
 end
 
 -- ═══════════ DIAG PANEL ═══════════
 diagPanel = mk("Frame", {
-    Size = UDim2.new(0, 420, 0, 150),
-    Position = UDim2.new(1, -430, 1, -160),
+    Size = UDim2.new(0, 440, 0, 170),
+    Position = UDim2.new(1, -450, 1, -180),
     BackgroundColor3 = C.bgDeep, BackgroundTransparency = 0.15,
     BorderSizePixel = 0, ZIndex = 165, Visible = true,
 }, gui)
@@ -1504,7 +1510,7 @@ diagText = mk("TextLabel", {
 
 task.spawn(function()
     while true do
-        task.wait(0.2)
+        task.wait(0.25)
         if not diagPanel or not diagPanel.Parent then break end
         if not S.Debug then
             spcall(function() diagPanel.Visible = false end)
@@ -1538,16 +1544,18 @@ task.spawn(function()
         if S.ItemESP.on then adminFlags = adminFlags.."IESP " end
         if S.DeepScan then adminFlags = adminFlags.."DEEP " end
         if S.AutoFarm.on then adminFlags = adminFlags.."AF " end
+        if S.ScanRunning then adminFlags = adminFlags.."SCANNING " end
         if adminFlags == "" then adminFlags = "—" end
         local bk = S.ScanStats.byKind
+        local scanState = S.ScanRunning and "running" or (S.ScanComplete and "done" or "idle")
         spcall(function()
-            diagText.Text = ('TP:#%d ↩#%d | 📍%s | 👤%s\n🖐%d 🎒%d | 📋%d items | 🗺️%d loc | <font color="#facc15">%s</font>\n<font color="#22d3ee">🍎%d 🥚%d 🔘%d 👆%d 🛠%d 👋%d 👤%d 📍%d</font>\n<font color="#a0a0b8">scan %.1fms · tp %.1fms · grab %.1fms · last: %s</font>'):format(
+            diagText.Text = ('TP:#%d ↩#%d | 📍%s | 👤%s\n🖐%d 🎒%d | 📋%d items | 🗺️%d loc | <font color="#fbbf24">%s</font>\n<font color="#38bdf8">🍎%d 🥚%d 🔘%d 👆%d 🛠%d 👋%d 👤%d 📍%d</font>\n<font color="#94a3b8">scan %s · scan %.1fms · tp %.1fms · grab %.1fms</font>\n<font color="#94a3b8">last: %s</font>'):format(
                 S.TPCount, S.ScanStats.tpBackCount, spawnTxt, posTxt,
                 toolsInChar, toolsInBP, #S.Items, S.ScanStats.locations,
                 adminFlags,
                 bk.fruit or 0, bk.egg or 0, bk.prompt or 0, bk.click or 0,
                 bk.tool or 0, bk.touch or 0, bk.npc or 0, bk.location or 0,
-                S.Prof.scanMs, S.Prof.tpMs, S.Prof.grabMs,
+                scanState, S.Prof.scanMs, S.Prof.tpMs, S.Prof.grabMs,
                 S._lastEventText ~= "" and S._lastEventText or "—"
             )
         end)
@@ -1625,7 +1633,7 @@ local function hideLoadOverlay()
 end
 
 -- ═══════════ MAIN WINDOW ═══════════
-local WIN_W, WIN_H = 540, 800
+local WIN_W, WIN_H = 560, 820
 local COLL_W, COLL_H = 280, 54
 
 local winX = S.WinXSaved and S.WinX or 100
@@ -1635,14 +1643,14 @@ local win = mk("Frame", {
     Position = UDim2.new(0, winX, 0, winY),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 1,
 }, gui)
-round(win, 16); stroke(win, C.border, 1, 0.2)
+round(win, 14); stroke(win, C.border, 1, 0.25)
 
 local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C.card,
     BorderSizePixel = 0, ZIndex = 2 }, win)
-round(header, 16)
+round(header, 14)
 local accentBar = mk("Frame", { Size = UDim2.new(1, -4, 0, 3), Position = UDim2.new(0, 2, 0, 0),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 5 }, header)
-round(accentBar, 2); gradTri(accentBar, C.accent, C.neon, C.cyan, 0)
+round(accentBar, 2); gradTri(accentBar, C.accent, C.neon, C.accent2, 0)
 
 local logoF = mk("Frame", { Size = UDim2.new(0, 36, 0, 36), Position = UDim2.new(0, 12, 0, 10),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 3 }, header)
@@ -1655,7 +1663,7 @@ mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDim2.new(0, 58, 0
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 42, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v55.0", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v56.0", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -1709,8 +1717,7 @@ local function makeScroll()
     return sf
 end
 
--- forward decls for dropdown
-local closeLocationDropdown  -- defined later
+local closeLocationDropdown
 
 local function switchTab(name)
     S.ActiveTab = name
@@ -1755,7 +1762,7 @@ setMinimized = function(v)
     end
 end
 
--- Drag + pos save
+-- Drag
 do
     local drag, ds, sp = false, nil, nil
     header.InputBegan:Connect(function(i)
@@ -2008,19 +2015,32 @@ end, ord); ord = ord + 1
 
 local doScan
 doScan = function()
-    if S.ScanStats.lastScanProgress > 0 and S.ScanStats.lastScanProgress < S.ScanStats.lastScanTotal then
+    if S.ScanRunning then
         notify("Scan already running", C.gold); return
     end
+    S.ScanRunning = true
+    S.ScanComplete = false
     showLoadOverlay()
     task.spawn(function()
-        local n = scanAllProgressive(function(i, total, found)
+        local ok2, n = pcall(scanAllProgressive, function(i, total, found)
             updateLoadProgress(i, total, found)
         end)
+        if not ok2 then
+            warn(PRINT_PREFIX.." scan err: "..tostring(n))
+            n = 0
+        end
         hideLoadOverlay()
-        updItemList(); updateStatusBadge()
-        if rebuildLocationList then rebuildLocationList() end
-        if updateLocationTrigger then updateLocationTrigger() end
-        if S.ItemESP.on then refreshItemESP() end
+        S.ScanRunning = false
+        S.ScanComplete = true
+
+        task.spawn(function()
+            spcall(updItemList)
+            spcall(updateStatusBadge)
+            if rebuildLocationList then spcall(rebuildLocationList) end
+            if updateLocationTrigger then spcall(updateLocationTrigger) end
+            if S.ItemESP.on then spcall(refreshItemESP) end
+        end)
+
         local bk = S.ScanStats.byKind
         notify(("Found %d in %d loc: 🍎%d 🥚%d 🔘%d 👆%d 🛠%d 👋%d 👤%d 📍%d"):format(
             n, S.ScanStats.locations, bk.fruit, bk.egg, bk.prompt, bk.click,
@@ -2437,116 +2457,141 @@ local SORT_FN = {
     end,
 }
 
+-- ═══════════ DEBOUNCED + CAPPED LIST ═══════════
+local updItemListPending = false
 updItemList = function()
-    for _, c in ipairs(listScroll:GetChildren()) do
-        if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
-    end
-    local q = customLower(S.ListQuery or "")
-    local filt = S.ListFilter or "all"
-    local locFilter = S.ListLocation or "all"
-    local visible = {}
-    for _, it in ipairs(S.Items) do
-        local okQ = matchQuery(it, q)
-        local okF
-        if filt == "all" then okF = true
-        elseif filt == "untaken" then okF = S.Progress[it.key] ~= true
-        else okF = it.kind == filt end
-        local okL
-        if locFilter == "all" then okL = true
-        elseif locFilter == "untaken" then okL = S.Progress[it.key] ~= true
-        else okL = (it.location or "Unknown") == locFilter end
-        if okQ and okF and okL then table.insert(visible, it) end
-    end
-    local cmp = SORT_FN[S.ListSort] or SORT_FN.dist_desc
-    table.sort(visible, cmp)
+    if updItemListPending then return end
+    updItemListPending = true
+    task.spawn(function()
+        updItemListPending = false
 
-    if #visible == 0 then
-        local e = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card2,
-            BorderSizePixel = 0, ZIndex = 4 }, listScroll)
-        round(e, 6)
-        mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
-            BackgroundTransparency = 1, Text = #S.Items == 0 and "Empty — press Scan" or "Nothing found",
-            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
-            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5 }, e)
-        return
-    end
-    for i, item in ipairs(visible) do
-        local taken = S.Progress[item.key] == true
-        local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
-        local row = mk("Frame", { Size = UDim2.new(1,0,0,34), BackgroundColor3 = C.card2,
-            BorderSizePixel = 0, ZIndex = 4 }, listScroll)
-        round(row, 6); stroke(row, C.border, 1, 0.5)
+        for _, c in ipairs(listScroll:GetChildren()) do
+            if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
+        end
+        local q = customLower(S.ListQuery or "")
+        local filt = S.ListFilter or "all"
+        local locFilter = S.ListLocation or "all"
+        local visible = {}
+        for _, it in ipairs(S.Items) do
+            local okQ = matchQuery(it, q)
+            local okF
+            if filt == "all" then okF = true
+            elseif filt == "untaken" then okF = S.Progress[it.key] ~= true
+            else okF = it.kind == filt end
+            local okL
+            if locFilter == "all" then okL = true
+            elseif locFilter == "untaken" then okL = S.Progress[it.key] ~= true
+            else okL = (it.location or "Unknown") == locFilter end
+            if okQ and okF and okL then table.insert(visible, it) end
+        end
+        local cmp = SORT_FN[S.ListSort] or SORT_FN.dist_desc
+        table.sort(visible, cmp)
 
-        mk("TextLabel", { Size = UDim2.new(0, 26, 1, 0), Position = UDim2.new(0, 2, 0, 0),
-            BackgroundTransparency = 1, Text = "#"..i, TextColor3 = C.dim,
-            Font = Enum.Font.GothamBold, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, row)
+        if #visible == 0 then
+            local e = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card2,
+                BorderSizePixel = 0, ZIndex = 4 }, listScroll)
+            round(e, 6)
+            mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
+                BackgroundTransparency = 1, Text = #S.Items == 0 and "Empty — press Scan" or "Nothing found",
+                TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5 }, e)
+            return
+        end
 
-        local iconBg = mk("Frame", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(0, 30, 0.5, -13),
-            BackgroundColor3 = kInfo.color, BackgroundTransparency = 0.8, BorderSizePixel = 0, ZIndex = 5 }, row)
-        round(iconBg, 6)
-        mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = kInfo.icon,
-            TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
-            TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, iconBg)
+        local MAX_ROWS = 150
+        local renderCount = math.min(#visible, MAX_ROWS)
 
-        mk("TextLabel", { Size = UDim2.new(1, -260, 0, 16), Position = UDim2.new(0, 60, 0, 2),
-            BackgroundTransparency = 1, Text = item.name,
-            TextColor3 = taken and C.green or C.text2,
-            Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
+        for i = 1, renderCount do
+            local item = visible[i]
+            local taken = S.Progress[item.key] == true
+            local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
+            local row = mk("Frame", { Size = UDim2.new(1,0,0,34), BackgroundColor3 = C.card2,
+                BorderSizePixel = 0, ZIndex = 4 }, listScroll)
+            round(row, 6); stroke(row, C.border, 1, 0.5)
 
-        local subtitle = "🗺️ " .. (item.location or "?") .. " · " .. item.kind
-        if item.action and item.action ~= "" then subtitle = subtitle.." · "..item.action end
-        mk("TextLabel", { Size = UDim2.new(1, -260, 0, 12), Position = UDim2.new(0, 60, 0, 18),
-            BackgroundTransparency = 1, Text = subtitle, TextColor3 = kInfo.color,
-            Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
-            TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
+            mk("TextLabel", { Size = UDim2.new(0, 26, 1, 0), Position = UDim2.new(0, 2, 0, 0),
+                BackgroundTransparency = 1, Text = "#"..i, TextColor3 = C.dim,
+                Font = Enum.Font.GothamBold, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, row)
 
-        mk("TextLabel", { Size = UDim2.new(0, 52, 1, 0), Position = UDim2.new(1, -184, 0, 0),
-            BackgroundTransparency = 1, Text = fmtDist(item.dist),
-            TextColor3 = item.dist >= 1000 and C.gold or C.cyan,
-            Font = Enum.Font.GothamBold, TextSize = 10,
-            TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 5 }, row)
+            local iconBg = mk("Frame", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(0, 30, 0.5, -13),
+                BackgroundColor3 = kInfo.color, BackgroundTransparency = 0.8, BorderSizePixel = 0, ZIndex = 5 }, row)
+            round(iconBg, 6)
+            mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = kInfo.icon,
+                TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
+                TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, iconBg)
 
-        local btnTP = mk("TextButton", { Size = UDim2.new(0, 34, 0, 22), Position = UDim2.new(1, -128, 0.5, -11),
-            BackgroundColor3 = C.cyan, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "📡",
-            TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12,
-            AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
-        round(btnTP, 5); stroke(btnTP, C.cyan, 1, 0.3)
-        btnTP.MouseButton1Click:Connect(function()
-            if not item.obj or not item.obj.Parent then notify("Object gone", C.gold); return end
-            task.spawn(function()
-                sound(SFX.tp)
-                if tpTo(item.pos + Vector3.new(0, 2, 0)) then
-                    log(("📡 TP → %s"):format(item.name), C.cyan)
-                    notify(("TP: %s"):format(item.name), C.cyan)
-                else
-                    log(("📡 TP fail: %s"):format(item.name), C.red)
-                    notify("TP fail", C.red)
-                end
+            mk("TextLabel", { Size = UDim2.new(1, -260, 0, 16), Position = UDim2.new(0, 60, 0, 2),
+                BackgroundTransparency = 1, Text = item.name,
+                TextColor3 = taken and C.green or C.text2,
+                Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
+
+            local subtitle = "🗺️ " .. (item.location or "?") .. " · " .. item.kind
+            if item.action and item.action ~= "" then subtitle = subtitle.." · "..item.action end
+            mk("TextLabel", { Size = UDim2.new(1, -260, 0, 12), Position = UDim2.new(0, 60, 0, 18),
+                BackgroundTransparency = 1, Text = subtitle, TextColor3 = kInfo.color,
+                Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
+
+            mk("TextLabel", { Size = UDim2.new(0, 52, 1, 0), Position = UDim2.new(1, -184, 0, 0),
+                BackgroundTransparency = 1, Text = fmtDist(item.dist),
+                TextColor3 = item.dist >= 1000 and C.gold or C.cyan,
+                Font = Enum.Font.GothamBold, TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 5 }, row)
+
+            local btnTP = mk("TextButton", { Size = UDim2.new(0, 34, 0, 22), Position = UDim2.new(1, -128, 0.5, -11),
+                BackgroundColor3 = C.cyan, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "📡",
+                TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12,
+                AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
+            round(btnTP, 5); stroke(btnTP, C.cyan, 1, 0.3)
+            btnTP.MouseButton1Click:Connect(function()
+                if not item.obj or not item.obj.Parent then notify("Object gone", C.gold); return end
+                task.spawn(function()
+                    sound(SFX.tp)
+                    if tpTo(item.pos + Vector3.new(0, 2, 0)) then
+                        log(("📡 TP → %s"):format(item.name), C.cyan)
+                        notify(("TP: %s"):format(item.name), C.cyan)
+                    else
+                        log(("📡 TP fail: %s"):format(item.name), C.red)
+                        notify("TP fail", C.red)
+                    end
+                end)
             end)
-        end)
 
-        local btn = mk("TextButton", { Size = UDim2.new(0, 54, 0, 22), Position = UDim2.new(1, -90, 0.5, -11),
-            BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "Grab", TextColor3 = Color3.new(1,1,1),
-            Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
-        round(btn, 5)
-        btn.MouseButton1Click:Connect(function()
-            if not item.obj or not item.obj.Parent then notify("Already taken", C.gold); return end
-            task.spawn(function()
-                if not S.SpawnPos then autoSpawn() end
-                if not S.SpawnPos then notify("Spawn not set — press 📍", C.gold); return end
-                local okG, info = stealOne(item, holdBarFrame, holdBarFill)
-                if okG then
-                    log(("✓ %s → %s (↩ spawn)"):format(info.icon, item.name), C.green)
-                    notify(("Taken: %s"):format(item.name), C.green)
-                else
-                    log(("✗ fail: %s (%s)"):format(item.name, tostring(info)), C.red)
-                end
-                updItemList(); updateStatusBadge()
-                if S.ItemESP.on then refreshItemESP() end
+            local btn = mk("TextButton", { Size = UDim2.new(0, 54, 0, 22), Position = UDim2.new(1, -90, 0.5, -11),
+                BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "Grab", TextColor3 = Color3.new(1,1,1),
+                Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
+            round(btn, 5)
+            btn.MouseButton1Click:Connect(function()
+                if not item.obj or not item.obj.Parent then notify("Already taken", C.gold); return end
+                task.spawn(function()
+                    if not S.SpawnPos then autoSpawn() end
+                    if not S.SpawnPos then notify("Spawn not set — press 📍", C.gold); return end
+                    local okG, info = stealOne(item, holdBarFrame, holdBarFill)
+                    if okG then
+                        log(("✓ %s → %s (↩ spawn)"):format(info.icon, item.name), C.green)
+                        notify(("Taken: %s"):format(item.name), C.green)
+                    else
+                        log(("✗ fail: %s (%s)"):format(item.name, tostring(info)), C.red)
+                    end
+                    updItemList(); updateStatusBadge()
+                    if S.ItemESP.on then refreshItemESP() end
+                end)
             end)
-        end)
-    end
+
+            if i % 20 == 0 then task.wait() end
+        end
+
+        if #visible > MAX_ROWS then
+            local more = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundColor3 = C.card,
+                BorderSizePixel = 0, ZIndex = 4 }, listScroll)
+            round(more, 6)
+            mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
+                BackgroundTransparency = 1, Text = ("… and %d more — refine filter"):format(#visible - MAX_ROWS),
+                TextColor3 = C.gold, Font = Enum.Font.GothamBold, TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, more)
+        end
+    end)
 end
 
 updateLocationTrigger()
@@ -2669,7 +2714,6 @@ end, autoOrd); autoOrd = autoOrd + 1
 
 badge(tabAuto, "AutoFarm scans, teleports, grabs, and returns to spawn automatically.", C.dim, autoOrd, 20); autoOrd = autoOrd + 1
 
--- Mode selector
 local modeLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
     Text = "Farm mode:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
     TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = autoOrd, ZIndex = 3 }, tabAuto)
@@ -2756,7 +2800,6 @@ switchTab("farm")
 updItemList()
 updateStatusBadge()
 
--- Start with AutoFarm if it was enabled in config
 if S.AutoFarm.on then
     task.delay(1, startAutoFarm)
 end
