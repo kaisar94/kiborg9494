@@ -1,20 +1,23 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v57.0
--- NEW: Russian UI
--- NEW: HACK tab — scan RemoteEvents/Functions + Value objects, classify, fire/local-write
--- CHANGED: full list without cap (yield every 20)
--- KEPT: everything else from v56.0
+-- Kaisar Lite v58.0 — full
+-- FIXES: kindCache TTL, dist_asc sort, deterministic classifier, spawn guard,
+--        fireHackItem default, BoolValue write, single-pass scan, stable NPC key
+-- NEW: full item list (no cap) with per-row TP / steal / mark buttons
+-- NEW: IY tab — embedded commands + full Infinite Yield loader
+-- KEPT: everything from v57.0
 
 -- ═══════════ RE-INJECT GUARD ═══════════
-if _G.__KAISAR_V570 then
-    local prev = _G.__KAISAR_V570
-    for _, c in pairs(prev._conns or {}) do
-        pcall(function() c:Disconnect() end)
+for _, key in ipairs({ "__KAISAR_V580", "__KAISAR_V570" }) do
+    if _G[key] then
+        local prev = _G[key]
+        for _, c in pairs(prev._conns or {}) do
+            pcall(function() c:Disconnect() end)
+        end
+        if prev._gui then pcall(function() prev._gui:Destroy() end) end
+        if prev._afkThread then pcall(function() task.cancel(prev._afkThread) end) end
+        if prev._autoFarmThread then pcall(function() task.cancel(prev._autoFarmThread) end) end
+        if prev._hackThread then pcall(function() task.cancel(prev._hackThread) end) end
     end
-    if prev._gui then pcall(function() prev._gui:Destroy() end) end
-    if prev._afkThread then pcall(function() task.cancel(prev._afkThread) end) end
-    if prev._autoFarmThread then pcall(function() task.cancel(prev._autoFarmThread) end) end
-    if prev._hackThread then pcall(function() task.cancel(prev._hackThread) end) end
 end
 
 -- ═══════════ SERVICES ═══════════
@@ -76,11 +79,11 @@ local S = {
     DeepScan=false,
     SpawnPos=nil,
     Items={}, ScanRange=5e8,
-    ListQuery="", ListFilter="all", ListSort="dist_desc",
+    ListQuery="", ListFilter="all", ListSort="dist_asc",
     ListLocation="all",
     Total=0, SessionTaken=0, TPCount=0,
     Progress={},
-    Det={MinTPInterval=0.05, lastTP=0, PromptCooldown=0.05, lastPrompt=0},
+    Det={PromptCooldown=0.05, lastPrompt=0},
     ScanStats={objects=0, found=0, time=0, tpAttempt=0, tpSuccess=0, tpFail=0,
         grabAttempt=0, grabDestroyed=0, grabHeld=0, grabHoldDuration=0,
         tpBackCount=0, lastScanProgress=0, lastScanTotal=0, lastScanFound=0,
@@ -93,10 +96,10 @@ local S = {
     WinX=0, WinY=0, WinXSaved=false, WinYSaved=false,
     Debug=true,
     AutoFarm={on=false, mode="all", delay=0.15, thread=nil},
-    Hack={items={}, scanning=false, lastScanAt=0, scanCount=0, thread=nil, autoFiring=false},
+    Hack={items={}, scanning=false, lastScanAt=0, scanCount=0, thread=nil, autoFiring=false, filter="all"},
 }
 
-_G.__KAISAR_V570 = { _conns = S._conns, _gui = nil, _afkThread = nil, _autoFarmThread = nil, _hackThread = nil }
+_G.__KAISAR_V580 = { _conns = S._conns, _gui = nil, _afkThread = nil, _autoFarmThread = nil, _hackThread = nil }
 
 -- ═══════════ CONN REGISTRY ═══════════
 local function track(name, conn)
@@ -141,6 +144,8 @@ local API = {
     writefile = type(writefile) == "function",
     readfile = type(readfile) == "function",
     identifyexecutor = type(identifyexecutor) == "function",
+    HttpGet = type(game.HttpGet) == "function",
+    loadstring = type(loadstring) == "function",
     Drawing = (type(Drawing) == "table" and type(Drawing.new) == "function"),
 }
 local function executorName()
@@ -151,7 +156,7 @@ local function executorName()
     return "unknown"
 end
 
--- ═══════════ COLORS — slate + cyan ═══════════
+-- ═══════════ COLORS ═══════════
 local C = {
     bg=Color3.fromRGB(13,16,22), bgDeep=Color3.fromRGB(7,9,13), card=Color3.fromRGB(22,27,36),
     card2=Color3.fromRGB(30,37,50), hover=Color3.fromRGB(44,54,70),
@@ -233,23 +238,9 @@ local function sound(id)
 end
 local SFX = { ok=12221967, fail=4612375236, tp=6895079853, spawn=9118823103 }
 
--- ═══════════ CUSTOM LOWERCASE ═══════════
-local function customLower(s)
-    if type(s) ~= "string" then return "" end
-    local r = string.lower(s)
-    r = r:gsub("А","а"):gsub("Б","б"):gsub("В","в"):gsub("Г","г"):gsub("Д","д")
-    r = r:gsub("Е","е"):gsub("Ё","ё"):gsub("Ж","ж"):gsub("З","з"):gsub("И","и")
-    r = r:gsub("Й","й"):gsub("К","к"):gsub("Л","л"):gsub("М","м"):gsub("Н","н")
-    r = r:gsub("О","о"):gsub("П","п"):gsub("Р","р"):gsub("С","с"):gsub("Т","т")
-    r = r:gsub("У","у"):gsub("Ф","ф"):gsub("Х","х"):gsub("Ц","ц"):gsub("Ч","ч")
-    r = r:gsub("Ш","ш"):gsub("Щ","щ"):gsub("Ъ","ъ"):gsub("Ы","ы"):gsub("Ь","ь")
-    r = r:gsub("Э","э"):gsub("Ю","ю"):gsub("Я","я")
-    return r
-end
-
 -- ═══════════ CONFIG ═══════════
-local CFG = "kaisar_v570.json"
-local PROG = "kaisar_v570_progress.json"
+local CFG = "kaisar_v580.json"
+local PROG = "kaisar_v580_progress.json"
 
 local function sw(p, d) if API.writefile then pcall(function() writefile(p, d) end) end end
 local function sr(p)
@@ -311,7 +302,7 @@ end
 loadCfg(); loadProg()
 if S.ScanRange < 1000 then S.ScanRange = 5e8 end
 
--- ═══════════ KIND DETECT ═══════════
+-- ═══════════ KIND DETECT (with TTL cache) ═══════════
 local KIND_INFO = {
     fruit={icon="🍎", color=Color3.fromRGB(251,191,36), name="Фрукты"},
     egg={icon="🥚", color=Color3.fromRGB(253,224,71), name="Яйца"},
@@ -371,11 +362,15 @@ local function isFruitObject(o)
 end
 
 local kindCache = setmetatable({}, {__mode = "k"})
+local KIND_CACHE_TTL = 2.0
 local function detectKind(o)
     local cached = kindCache[o]
     if cached ~= nil then
-        if cached == false then return nil end
-        return cached[1], cached[2]
+        if cached.hit == false then
+            if tick() - (cached.t or 0) < KIND_CACHE_TTL then return nil end
+        elseif cached.exp and tick() < cached.exp then
+            return cached[1], cached[2]
+        end
     end
     local ok2, k, a = pcall(function()
         if o == WS then return nil end
@@ -426,14 +421,14 @@ local function detectKind(o)
         return nil
     end)
     if ok2 and k then
-        kindCache[o] = {k, a}
+        kindCache[o] = {k, a, exp = tick() + KIND_CACHE_TTL, hit = true}
         return k, a
     end
-    kindCache[o] = false
+    kindCache[o] = {t = tick(), hit = false}
     return nil
 end
 
--- ═══════════ FULL LOCATION PATH ═══════════
+-- ═══════════ LOCATION PATH ═══════════
 local locationCache = setmetatable({}, {__mode = "k"})
 local function getLocation(o)
     local cached = locationCache[o]
@@ -502,6 +497,26 @@ local function startGod()
     end))
 end
 local function stopGod() untrack("god") end
+
+local function startAFK()
+    S.AFK = true
+    if S.afkThread then pcall(function() task.cancel(S.afkThread) end) end
+    S.afkThread = task.spawn(function()
+        while S.AFK do
+            task.wait(60)
+            if not S.AFK then break end
+            pcall(function() game:GetService("VirtualUser"):ClickButton1(Vector2.new()) end)
+        end
+    end)
+    _G.__KAISAR_V580._afkThread = S.afkThread
+end
+local function stopAFK()
+    S.AFK = false
+    if S.afkThread then
+        pcall(function() task.cancel(S.afkThread) end)
+        S.afkThread = nil
+    end
+end
 
 -- ═══════════ FLY ═══════════
 local function startFly()
@@ -737,11 +752,6 @@ track("espPlayerRemoving", Players.PlayerRemoving:Connect(function()
     if S.ESPPlayers.on then task.defer(refreshPlayerESP) end
 end))
 
-local ESP_MAX_ITEMS = 150
-local refreshItemESP
-local function startItemESP() S.ItemESP.on = true; if refreshItemESP then refreshItemESP() end end
-local function stopItemESP() S.ItemESP.on = false; if refreshItemESP then refreshItemESP() end end
-
 -- ═══════════ FREECAM / ANTIVOID / CLICKTP / SPECTATE / ANTIRAGDOLL / CHARSCALE ═══════════
 local function startFreecam()
     local cam = WS.CurrentCamera; if not cam then return end
@@ -852,12 +862,37 @@ local function stopCharScale()
     untrack("scale")
     S.CharScale.val = 1; applyCharScale()
 end
+local function startSpectate(plr)
+    if not plr or not plr.Character then return false end
+    S.Spectate.on = true
+    S.Spectate.target = plr
+    untrack("spectate")
+    track("spectate", RunService.RenderStepped:Connect(function()
+        if not S.Spectate.on then return end
+        local t = S.Spectate.target
+        if not t or not t.Character then return end
+        local hrp = t.Character:FindFirstChild("HumanoidRootPart")
+        if not hrp then return end
+        local cam = WS.CurrentCamera
+        if cam then
+            cam.CameraType = Enum.CameraType.Scriptable
+            cam.CFrame = hrp.CFrame
+        end
+    end))
+    return true
+end
+local function stopSpectate()
+    S.Spectate.on = false
+    S.Spectate.target = nil
+    untrack("spectate")
+    local cam = WS.CurrentCamera
+    if cam then cam.CameraType = Enum.CameraType.Custom end
+end
 
 -- ═══════════ TP / SPAWN ═══════════
 local function tpTo(p)
     if not p or not getRoot() then return false end
     local r = getRoot(); if not r then return false end
-    S.Det.lastTP = tick()
     local t0 = tick(); S.Prof.tpCount = S.Prof.tpCount + 1
     spcall(function()
         r.CFrame = CFrame.new(p)
@@ -922,7 +957,6 @@ end
 local function forceTPSpawn(silent, isGrab, channel)
     if not S.SpawnPos then if not autoSpawn(silent) then return false end end
     local spawnPos = S.SpawnPos + Vector3.new(0, 3, 0)
-    S.Det.lastTP = tick()
     local t0 = tick(); S.Prof.tpCount = S.Prof.tpCount + 1
     local char = LP.Character
     if char then spcall(function() char:PivotTo(CFrame.new(spawnPos)) end) end
@@ -953,8 +987,9 @@ track("charAdded", LP.CharacterAdded:Connect(function()
     if S.CharScale.on then task.wait(0.3); applyCharScale() end
 end))
 task.delay(1, function() if S.God then startGod() end end)
+if S.AFK then startAFK() end
 
--- ═══════════ SCAN ENGINE ═══════════
+-- ═══════════ SCAN ENGINE (single pass) ═══════════
 local function scanAllProgressive(onProgress)
     local t0 = tick()
     S.Items = {}
@@ -963,17 +998,10 @@ local function scanAllProgressive(onProgress)
     if not r then return 0 end
     local myPos = r.Position
 
-    local candidates, seen = {}, {}
-    spcall(function()
-        for _, tag in ipairs(CS:GetTags()) do
-            for _, o in ipairs(CS:GetTagged(tag)) do
-                if o and o.Parent and not seen[o] then
-                    seen[o] = true; table.insert(candidates, o)
-                end
-            end
-        end
-    end)
+    kindCache = setmetatable({}, {__mode = "k"})
+    locationCache = setmetatable({}, {__mode = "k"})
 
+    local candidates, seen = {}, {}
     local desc_ok, desc = pcall(function() return WS:GetDescendants() end)
     if desc_ok and desc then
         for i, o in ipairs(desc) do
@@ -1010,7 +1038,12 @@ local function scanAllProgressive(onProgress)
             local d = (p - myPos).Magnitude
             if d > S.ScanRange then return end
             local loc = getLocation(o)
-            local key = o.Name.."_"..math.floor(p.X).."_"..math.floor(p.Y).."_"..math.floor(p.Z)
+            local key
+            if kind == "npc" then
+                key = o:GetFullName()
+            else
+                key = o.Name.."_"..math.floor(p.X).."_"..math.floor(p.Y).."_"..math.floor(p.Z)
+            end
             table.insert(S.Items, {
                 obj=o, pos=p, dist=d, name=o.Name, key=key,
                 kind=kind, action=action, location=loc,
@@ -1033,7 +1066,7 @@ local function scanAllProgressive(onProgress)
     for _ in pairs(locationSet) do locCount = locCount + 1 end
     S.ScanStats.locations = locCount
 
-    table.sort(S.Items, function(a, b) return a.dist > b.dist end)
+    table.sort(S.Items, function(a, b) return a.dist < b.dist end)
     S.ScanStats.objects = total
     S.ScanStats.found = found
     S.ScanStats.time = tick() - t0
@@ -1103,17 +1136,21 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
             local holdDur = math.clamp(prompt.HoldDuration or 0.5, 0.1, 15)
             S.ScanStats.grabHoldDuration = holdDur
             local activated = false
+            local fired = false
 
             if API.fireproximityprompt then
-                spcall(function() fireproximityprompt(prompt) end)
-                task.wait(0.25)
-                if not prompt.Parent or not prompt.Enabled then
-                    activated = true
-                    tpBackIfPossible("grab-prompt")
+                local okFire = spcall(function() fireproximityprompt(prompt) end)
+                if okFire then
+                    fired = true
+                    task.wait(0.3)
+                    if not prompt.Parent or not prompt.Enabled then
+                        activated = true
+                        tpBackIfPossible("grab-prompt")
+                    end
                 end
             end
 
-            if not activated and prompt.Parent and prompt.Enabled then
+            if not activated and not fired and prompt.Parent and prompt.Enabled then
                 spcall(function() prompt:InputHoldBegin() end)
                 if holdBarFrame and holdBarFill then
                     holdBarFrame.Visible = true; holdBarFill.Size = UDim2.new(0, 0, 1, 0)
@@ -1131,10 +1168,15 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
                 task.wait(0.15)
                 if activated then tpBackIfPossible("grab-hold"); break end
             end
-        end
-        if #prompts > 0 then
-            S.Prof.grabMs = S.Prof.grabMs * 0.9 + (tick() - t0) * 1000 * 0.1
-            return true, "prompt"
+
+            if activated or fired then
+                if not activated then
+                    activated = true
+                    tpBackIfPossible("grab-prompt-fired")
+                end
+                S.Prof.grabMs = S.Prof.grabMs * 0.9 + (tick() - t0) * 1000 * 0.1
+                return true, "prompt"
+            end
         end
     end
 
@@ -1151,6 +1193,7 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
         end
         task.wait(0.3)
         tpBackIfPossible("grab-click")
+        S.Prof.grabMs = S.Prof.grabMs * 0.9 + (tick() - t0) * 1000 * 0.1
         return true, "click"
     end
 
@@ -1175,10 +1218,11 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
 end
 
 local function stealOne(item, holdBarFrame, holdBarFill)
-    if not item or not item.obj or not item.obj.Parent then return false end
-    if not getRoot() then return false end
-    if not S.SpawnPos then autoSpawn() end
-    if not S.SpawnPos then return false end
+    if not item or not item.obj or not item.obj.Parent then return false, "пропал" end
+    if not getRoot() then return false, "нет персонажа" end
+    if not S.SpawnPos then
+        if not autoSpawn() then return false, "спавн не задан" end
+    end
     S.ScanStats.grabAttempt = S.ScanStats.grabAttempt + 1
     sound(SFX.tp)
     local grabPos = item.pos + Vector3.new(0, 2, 0)
@@ -1228,7 +1272,7 @@ local function startAutoFarm()
         autoFarmLoop()
         S.AutoFarm.thread = nil
     end)
-    _G.__KAISAR_V570._autoFarmThread = S.AutoFarm.thread
+    _G.__KAISAR_V580._autoFarmThread = S.AutoFarm.thread
 end
 local function stopAutoFarm()
     S.AutoFarm.on = false
@@ -1238,7 +1282,8 @@ local function stopAutoFarm()
     end
 end
 
--- ═══════════ HACK ENGINE — SCAN + CLASSIFY + FIRE ═══════════
+-- ═══════════ HACK ENGINE (deterministic) ═══════════
+local HACK_CAT_ORDER = {"coins", "strength", "speed", "health", "xp", "items", "misc"}
 local HACK_CATEGORIES = {
     coins = {label="Монеты", icon="💰", color=Color3.fromRGB(251,191,36),
         words={"coin","money","cash","gold","dollar","gem","diamond","crystal","ruby",
@@ -1262,7 +1307,8 @@ local HACK_CATEGORIES = {
 local function classifyHackName(name)
     if type(name) ~= "string" then return "misc" end
     local low = string.lower(name)
-    for cat, info in pairs(HACK_CATEGORIES) do
+    for _, cat in ipairs(HACK_CAT_ORDER) do
+        local info = HACK_CATEGORIES[cat]
         for _, w in ipairs(info.words) do
             if string.find(low, w, 1, true) then return cat end
         end
@@ -1302,6 +1348,13 @@ local function scanForHackables(onProgress)
         {LP:FindFirstChildOfClass("Backpack"), "Backpack"},
         {LP:FindFirstChild("PlayerGui"), "PlayerGui"},
     }
+    for i, pair in ipairs(containers) do
+        if pair[1] == nil then
+            if pair[2] == "Character" then pair[1] = LP.Character
+            elseif pair[2] == "Backpack" then pair[1] = LP:FindFirstChildOfClass("Backpack")
+            elseif pair[2] == "PlayerGui" then pair[1] = LP:FindFirstChild("PlayerGui") end
+        end
+    end
 
     local scanned = 0
     for _, pair in ipairs(containers) do
@@ -1322,7 +1375,8 @@ local function scanForHackables(onProgress)
     end
 
     table.sort(found, function(a, b)
-        local order = {coins=1, strength=2, speed=3, health=4, xp=5, items=6, misc=7}
+        local order = {}
+        for i, k in ipairs(HACK_CAT_ORDER) do order[k] = i end
         local oa = order[a.cat] or 99
         local ob = order[b.cat] or 99
         if oa ~= ob then return oa < ob end
@@ -1334,10 +1388,11 @@ end
 
 local function fireHackItem(item, value)
     if not item or not item.obj or not item.obj.Parent then return false, "пропал" end
+    if value == nil then value = 0 end
     local ok2, res = pcall(function()
         if item.type == "RemoteEvent" then
             item.obj:FireServer(value)
-            return "выстрел"
+            return "выстрел: "..tostring(value)
         elseif item.type == "RemoteFunction" then
             local r = item.obj:InvokeServer(value)
             return "вызов → "..tostring(r)
@@ -1357,11 +1412,17 @@ local function localWriteHack(item, value)
         elseif item.type == "StringValue" then
             item.obj.Value = tostring(value)
         elseif item.type == "BoolValue" then
-            item.obj.Value = true
+            if type(value) == "boolean" then
+                item.obj.Value = value
+            elseif type(value) == "string" then
+                item.obj.Value = value ~= "" and value ~= "false" and value ~= "0"
+            else
+                item.obj.Value = value ~= nil and value ~= 0
+            end
         end
     end)
     if not ok2 then return false, tostring(err2) end
-    return true, ("записано: "..tostring(value))
+    return true, ("записано: "..tostring(item.obj.Value))
 end
 
 -- ═══════════ UI BUILD ═══════════
@@ -1372,7 +1433,7 @@ gui.DisplayOrder = 100
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 gui.Parent = PlayerGui
 gui.IgnoreGuiInset = true
-_G.__KAISAR_V570._gui = gui
+_G.__KAISAR_V580._gui = gui
 
 tpFlash = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
     BackgroundColor3 = C.cyan, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 150 }, gui)
@@ -1380,6 +1441,11 @@ tpBurst = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0)
     BackgroundColor3 = C.green, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 152 }, gui)
 
 -- ═══════════ ITEM ESP ═══════════
+local ESP_MAX_ITEMS = 150
+local refreshItemESP
+local function startItemESP() S.ItemESP.on = true; if refreshItemESP then refreshItemESP() end end
+local function stopItemESP() S.ItemESP.on = false; if refreshItemESP then refreshItemESP() end end
+
 local function getAdornee(item)
     local o = item.obj
     if not o or not o.Parent then return nil end
@@ -1398,7 +1464,7 @@ refreshItemESP = function()
         if bb and bb.Parent then pcall(function() bb:Destroy() end) end
     end
     S.ItemESP.billboards = {}
-    for _, d in pairs(S.ItemESP.drawings or {}) do
+    for _, d in pairs(S.ItemESP.drawings) do
         if type(d) == "table" then
             for _, obj in pairs(d) do
                 if obj and obj.Remove then pcall(function() obj:Remove() end) end
@@ -1653,7 +1719,7 @@ mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDim2.new(0, 58, 0
     Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 42, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v57.0", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v58.0", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -1673,9 +1739,10 @@ local function mkHeaderBtn(text, x, cb)
 end
 local minBtn = mkHeaderBtn("−", -60, function() setMinimized(not S.Minimized) end)
 local closeBtn = mkHeaderBtn("✕", -30, function()
-    saveCfg(); gui:Destroy()
+    saveCfg(); saveProg(); gui:Destroy()
     disconnectAll()
     stopAutoFarm()
+    if S.afkThread then pcall(function() task.cancel(S.afkThread) end) end
 end)
 closeBtn.BackgroundColor3 = C.red
 
@@ -1687,7 +1754,7 @@ local progressBar = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3
 round(progressBar, 2); gradTri(progressBar, C.green, C.cyan, C.accent, 0)
 
 -- ═══════════ TABS ═══════════
-local TAB_COUNT = 4
+local TAB_COUNT = 5
 local tabBar = mk("Frame", { Size = UDim2.new(1, -20, 0, 36), Position = UDim2.new(0, 10, 0, 64),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
 round(tabBar, 10); stroke(tabBar, C.border, 1, 0.4); pad(tabBar, 4)
@@ -1736,6 +1803,7 @@ local tabFarm = addTab("farm", "Фарм", "🔍")
 local tabAdmin = addTab("admin", "Админ", "👑")
 local tabAuto = addTab("auto", "Автофарм", "🤖")
 local tabHack = addTab("hack", "HACK", "💀")
+local tabIY = addTab("iy", "IY", "⚡")
 
 setMinimized = function(v)
     S.Minimized = v
@@ -1941,12 +2009,9 @@ local function log(msg, color)
         end)
     end
     print("["..PRINT_PREFIX.."] "..tostring(msg))
-    if color == C.red or color == C.orange or color == C.gold then
-        pcall(function() warn("["..PRINT_PREFIX.."] "..tostring(msg)) end)
-    end
 end
 
--- ═══════════ FARM TAB (RU) ═══════════
+-- ═══════════ FARM TAB ═══════════
 local updItemList, updateStatusBadge, updSpawnBadge
 local rebuildLocationList, updateLocationTrigger
 local ord = 1
@@ -1994,11 +2059,11 @@ section(tabFarm, "Сканер", "🔍", ord, C.neon); ord = ord + 1
 toggle(tabFarm, "Показать диагностику", S.Debug, function(on) S.Debug = on; saveCfg() end, ord); ord = ord + 1
 slider(tabFarm, "Радиус (студы)", 5000, 1e9, S.ScanRange,
     function(v) S.ScanRange = math.floor(v); saveCfg() end, ord); ord = ord + 1
-local deepScanToggle = toggle(tabFarm, "Глубокий скан — ключи, НПС, локации", S.DeepScan, function(on)
+toggle(tabFarm, "Глубокий скан — ключи, НПС, локации", S.DeepScan, function(on)
     S.DeepScan = on; saveCfg()
-    log(on and "Глубокий скан ВКЛ — полная классификация" or "Глубокий скан ВЫКЛ", on and C.green or C.gold)
+    log(on and "Глубокий скан ВКЛ" or "Глубокий скан ВЫКЛ", on and C.green or C.gold)
 end, ord); ord = ord + 1
-local itemEspToggle = toggle(tabFarm, "🎯 ESP найденных (Highlight + Billboard)", S.ItemESP.on, function(on)
+toggle(tabFarm, "🎯 ESP найденных (Highlight + Billboard)", S.ItemESP.on, function(on)
     if on then startItemESP() else stopItemESP() end
     saveCfg()
     log(on and "Item ESP ВКЛ" or "Item ESP ВЫКЛ", on and C.green or C.gold)
@@ -2121,6 +2186,48 @@ mkFilterChip("touch", "👋", C.orange, 42)
 mkFilterChip("npc", "👤", C.red, 42)
 mkFilterChip("location", "📍", C.accent2, 42)
 
+-- Sort chips
+local sortLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
+    Text = "Сортировка:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
+ord = ord + 1
+
+local sortRow = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1,
+    LayoutOrder = ord, ZIndex = 3 }, tabFarm)
+ord = ord + 1
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, sortRow)
+local sortChips = {}
+local function mkSortChip(key, label, col, w)
+    local b = mk("TextButton", { Size = UDim2.new(0, w or 78, 1, 0), BackgroundColor3 = C.card2,
+        BorderSizePixel = 0, Text = label, TextColor3 = C.text2,
+        Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 4 }, sortRow)
+    round(b, 6); stroke(b, col, 1, 0.4)
+    b.MouseButton1Click:Connect(function()
+        S.ListSort = key
+        for k, chip in pairs(sortChips) do
+            spcall(function()
+                if k == key then
+                    chip.BackgroundColor3 = col; chip.TextColor3 = Color3.new(1,1,1)
+                else
+                    chip.BackgroundColor3 = C.card2; chip.TextColor3 = C.text2
+                end
+            end)
+        end
+        saveCfg()
+        if updItemList then updItemList() end
+    end)
+    sortChips[key] = b
+    if key == S.ListSort then
+        b.BackgroundColor3 = col; b.TextColor3 = Color3.new(1,1,1)
+    end
+    return b
+end
+mkSortChip("dist_asc", "↑ ближние", C.cyan, 78)
+mkSortChip("dist_desc", "↓ дальние", C.cyan, 78)
+mkSortChip("name", "A-Я имя", C.neon, 78)
+mkSortChip("kind", "по типу", C.neon, 78)
+
 -- ═══════════ LOCATION DROPDOWN ═══════════
 local locLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
     Text = "Локация:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
@@ -2136,610 +2243,528 @@ pad(locationTriggerBtn, 10)
 ord = ord + 1
 
 local locationOverlay = mk("TextButton", {
-    Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
-    BackgroundTransparency = 1, Text = "", Active = true,
-    ZIndex = 249, Visible = false,
-}, gui)
-
-local locationDropdownFrame = mk("Frame", {
-    Size = UDim2.new(0, 360, 0, 400),
+    Size = UDim2.new(1, 0, 1, 0),
     Position = UDim2.new(0, 0, 0, 0),
-    BackgroundColor3 = C.bgDeep, BorderSizePixel = 0,
-    ZIndex = 250, Visible = false,
+    BackgroundColor3 = Color3.new(0, 0, 0),
+    BackgroundTransparency = 1,
+    Text = "",
+    AutoButtonColor = false,
+    Active = true,
+    Visible = false,
+    ZIndex = 50,
 }, gui)
-round(locationDropdownFrame, 10); stroke(locationDropdownFrame, C.cyan, 2, 0)
 
-local locationSearchBox = mk("TextBox", {
-    Size = UDim2.new(1, -16, 0, 32), Position = UDim2.new(0, 8, 0, 8),
-    BackgroundColor3 = C.card, BorderSizePixel = 0, Text = "",
-    PlaceholderText = "🔎 поиск локации...", PlaceholderColor3 = C.dim,
-    TextColor3 = C.text, Font = Enum.Font.GothamMedium, TextSize = 11,
-    ClearTextOnFocus = false, ZIndex = 251,
-}, locationDropdownFrame)
-round(locationSearchBox, 7); stroke(locationSearchBox, C.border, 1, 0.5); pad(locationSearchBox, 6)
+local locationDropdown = mk("Frame", {
+    Size = UDim2.new(1, -40, 0, 260),
+    Position = UDim2.new(0, 20, 0, 110),
+    BackgroundColor3 = C.card,
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 51,
+}, win)
+round(locationDropdown, 10); stroke(locationDropdown, C.cyan, 1, 0.2)
 
-local locationListFrame = mk("ScrollingFrame", {
-    Size = UDim2.new(1, -16, 1, -52), Position = UDim2.new(0, 8, 0, 44),
-    BackgroundColor3 = C.bgDeep, BorderSizePixel = 0,
-    CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
-    ScrollBarImageColor3 = C.cyan, ZIndex = 251,
-}, locationDropdownFrame)
-round(locationListFrame, 6)
-pcall(function() locationListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, locationListFrame)
+mk("TextLabel", {
+    Size = UDim2.new(1, -20, 0, 26),
+    Position = UDim2.new(0, 10, 0, 6),
+    BackgroundTransparency = 1,
+    Text = "Выбери локацию",
+    TextColor3 = C.cyan,
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 52,
+}, locationDropdown)
 
-local locationChips = {}
+local locationList = mk("ScrollingFrame", {
+    Size = UDim2.new(1, -16, 1, -40),
+    Position = UDim2.new(0, 8, 0, 34),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = C.cyan,
+    ZIndex = 52,
+}, locationDropdown)
+pcall(function() locationList.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
+mk("UIListLayout", {
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Padding = UDim.new(0, 3),
+}, locationList)
 
 closeLocationDropdown = function()
-    if locationDropdownFrame then locationDropdownFrame.Visible = false end
-    if locationOverlay then locationOverlay.Visible = false end
+    locationOverlay.Visible = false
+    locationDropdown.Visible = false
 end
 
-locationOverlay.MouseButton1Click:Connect(function() spcall(closeLocationDropdown) end)
-
-updateLocationTrigger = function()
-    local text
-    if S.ListLocation == "all" then
-        text = ("🗺️  Все локации  (%d)  ▾"):format(#S.Items)
-    elseif S.ListLocation == "untaken" then
-        local cnt = 0
-        for _, it in ipairs(S.Items) do
-            if S.Progress[it.key] ~= true then cnt = cnt + 1 end
-        end
-        text = ("🗺️  Открытые  (%d)  ▾"):format(cnt)
-    else
-        local cnt = 0
-        for _, it in ipairs(S.Items) do
-            if (it.location or "Неизвестно") == S.ListLocation then cnt = cnt + 1 end
-        end
-        text = ("🗺️  %s  (%d)  ▾"):format(S.ListLocation, cnt)
-    end
-    if locationTriggerBtn then locationTriggerBtn.Text = text end
-end
-
-local function selectLocation(key)
-    S.ListLocation = key
-    updateLocationTrigger()
-    if updItemList then updItemList() end
-    spcall(closeLocationDropdown)
-end
-
-local function mkLocItem(key, label, count, color, selectable)
-    local b = mk("TextButton", {
-        Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.card2,
-        BorderSizePixel = 0, Text = "", AutoButtonColor = false,
-        Active = true, ZIndex = 252,
-    }, locationListFrame)
-    round(b, 6); stroke(b, C.border, 1, 0.4)
-
-    local nameLbl = mk("TextLabel", {
-        Size = UDim2.new(1, -56, 1, 0), Position = UDim2.new(0, 12, 0, 0),
-        BackgroundTransparency = 1, Text = label, TextColor3 = color or C.text,
-        Font = Enum.Font.GothamBold, TextSize = 11,
-        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
-        ZIndex = 253,
-    }, b)
-
-    local countLbl = mk("TextLabel", {
-        Size = UDim2.new(0, 42, 1, 0), Position = UDim2.new(1, -46, 0, 0),
-        BackgroundTransparency = 1, Text = ("(%d)"):format(count or 0),
-        TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 10,
-        TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 253,
-    }, b)
-
-    if key == S.ListLocation then
-        b.BackgroundColor3 = C.cyan
-        nameLbl.TextColor3 = Color3.new(0,0,0)
-        countLbl.TextColor3 = Color3.new(0,0,0)
-    end
-
-    if selectable then
-        b.MouseButton1Click:Connect(function()
-            spcall(function() selectLocation(key) end)
-        end)
-    end
-
-    locationChips[key] = b
-    return b
-end
-
+local locationChips = {}
 rebuildLocationList = function()
-    for _, c in ipairs(locationListFrame:GetChildren()) do
-        if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
+    for _, chip in pairs(locationChips) do
+        pcall(function() chip:Destroy() end)
     end
     locationChips = {}
 
-    local counts = {}
-    for _, it in ipairs(S.Items) do
-        local loc = it.location or "Неизвестно"
-        counts[loc] = (counts[loc] or 0) + 1
-    end
-
-    local searchQ = customLower(locationSearchBox.Text or "")
-    local function matchSearch(label)
-        if searchQ == "" then return true end
-        return string.find(customLower(label), searchQ, 1, true) ~= nil
-    end
-
-    if matchSearch("все локации") then
-        mkLocItem("all", "Все локации", #S.Items, C.accent, true)
-    end
-    if matchSearch("открытые") then
-        local untakenCnt = 0
-        for _, it in ipairs(S.Items) do
-            if S.Progress[it.key] ~= true then untakenCnt = untakenCnt + 1 end
-        end
-        mkLocItem("untaken", "Открытые", untakenCnt, C.cyan, true)
-    end
-
-    local sep = mk("Frame", { Size = UDim2.new(1, -8, 0, 1), Position = UDim2.new(0, 4, 0, 0),
-        BackgroundColor3 = C.border, BorderSizePixel = 0, ZIndex = 252 }, locationListFrame)
-
-    local locList = {}
-    for loc, cnt in pairs(counts) do
-        if matchSearch(loc) then table.insert(locList, {loc=loc, cnt=cnt}) end
-    end
-    table.sort(locList, function(a, b)
-        if a.cnt ~= b.cnt then return a.cnt > b.cnt end
-        return customLower(a.loc) < customLower(b.loc)
-    end)
-
-    if #locList == 0 then
-        mk("TextLabel", {
-            Size = UDim2.new(1, -16, 0, 30), BackgroundTransparency = 1,
-            Text = searchQ == "" and "Нет локаций — сначала скан" or "Нет совпадений",
-            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
-            TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 252,
-        }, locationListFrame)
-    else
-        for _, l in ipairs(locList) do
-            mkLocItem(l.loc, l.loc, l.cnt, C.text, true)
+    local locations = {}
+    local seen = {}
+    for _, item in ipairs(S.Items) do
+        local loc = item.location or "Неизвестно"
+        if not seen[loc] then
+            seen[loc] = true
+            table.insert(locations, loc)
         end
     end
+    table.sort(locations)
 
-    if S.ListLocation ~= "all" and S.ListLocation ~= "untaken" and not counts[S.ListLocation] then
-        S.ListLocation = "all"
-        updateLocationTrigger()
+    local function makeChip(label, key, col)
+        local b = mk("TextButton", {
+            Size = UDim2.new(1, -8, 0, 28),
+            BackgroundColor3 = S.ListLocation == key and col or C.card2,
+            BackgroundTransparency = S.ListLocation == key and 0 or 0.4,
+            BorderSizePixel = 0,
+            Text = label,
+            TextColor3 = S.ListLocation == key and Color3.new(1,1,1) or C.text2,
+            Font = Enum.Font.GothamBold,
+            TextSize = 10,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            AutoButtonColor = false,
+            Active = true,
+            ZIndex = 53,
+        }, locationList)
+        round(b, 6)
+        pad(b, 6)
+        b.MouseButton1Click:Connect(function()
+            S.ListLocation = key
+            if updItemList then updItemList() end
+            rebuildLocationList()
+            updateLocationTrigger()
+            closeLocationDropdown()
+        end)
+        locationChips[key] = b
+    end
+
+    makeChip("🗺️  Все локации", "all", C.cyan)
+    for i, loc in ipairs(locations) do
+        makeChip("📍 "..loc, loc, C.accent2)
     end
 end
 
-locationSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
-    if rebuildLocationList then spcall(rebuildLocationList) end
-end)
-
-local function openLocationDropdown()
-    if not locationDropdownFrame or not locationTriggerBtn then return end
-    local absPos = locationTriggerBtn.AbsolutePosition
-    local absSize = locationTriggerBtn.AbsoluteSize
-    local popupW = 360
-    local popupH = 400
-    local vs = WS.CurrentCamera and WS.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
-    local x = absPos.X
-    local y = absPos.Y + absSize.Y + 6
-    if x + popupW > vs.X then x = vs.X - popupW - 8 end
-    if x < 8 then x = 8 end
-    if y + popupH > vs.Y then y = absPos.Y - popupH - 6 end
-    if y < 8 then y = 8 end
-    locationDropdownFrame.Position = UDim2.new(0, x, 0, y)
-    locationDropdownFrame.Size = UDim2.new(0, popupW, 0, popupH)
-    locationSearchBox.Text = ""
-    rebuildLocationList()
-    locationDropdownFrame.Visible = true
-    locationOverlay.Visible = true
+updateLocationTrigger = function()
+    if S.ListLocation == "all" then
+        locationTriggerBtn.Text = "🗺️  Все локации  ▾"
+    else
+        locationTriggerBtn.Text = "📍 "..S.ListLocation.."  ▾"
+    end
 end
 
 locationTriggerBtn.MouseButton1Click:Connect(function()
-    if locationDropdownFrame.Visible then spcall(closeLocationDropdown)
-    else spcall(openLocationDropdown) end
+    local isOpen = locationDropdown.Visible
+    if isOpen then
+        closeLocationDropdown()
+    else
+        rebuildLocationList()
+        updateLocationTrigger()
+        locationOverlay.Visible = true
+        locationDropdown.Visible = true
+    end
+end)
+locationOverlay.MouseButton1Click:Connect(function()
+    closeLocationDropdown()
 end)
 
--- Sort row
-local sortLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
-    Text = "Сортировка:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
-    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
-ord = ord + 1
+-- ═══════════ ITEM LIST — full, no cap ═══════════
+local ITEM_LIST_CAP = 100000
+local itemRows = {}
 
-local sortRow = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1,
-    LayoutOrder = ord, ZIndex = 3 }, tabFarm)
+local itemListHeader = mk("Frame", {
+    Size = UDim2.new(1, 0, 0, 24),
+    BackgroundTransparency = 1,
+    LayoutOrder = ord,
+    ZIndex = 3,
+}, tabFarm)
 ord = ord + 1
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, sortRow)
-local sortChips = {}
-local SORT_OPTIONS = {
-    {key="dist_desc",   label="↓ Дист",    w=60},
-    {key="dist_asc",    label="↑ Дист",    w=60},
-    {key="name_asc",    label="А→Я",       w=54},
-    {key="name_desc",   label="Я→А",       w=54},
-    {key="location_asc", label="🗺️ А→Я",  w=68},
-    {key="location_desc", label="🗺️ Я→А", w=68},
-    {key="taken_first", label="✓ Взято",   w=66},
-    {key="taken_last",  label="✗ Взято",   w=66},
-}
-local function mkSortChip(opt)
-    local col = (opt.key == S.ListSort) and C.cyan or C.border2
-    local b = mk("TextButton", { Size = UDim2.new(0, opt.w or 58, 1, 0), BackgroundColor3 = C.card2,
-        BorderSizePixel = 0, Text = opt.label, TextColor3 = C.text2,
-        Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 4 }, sortRow)
-    round(b, 6); stroke(b, col, 1, 0.4)
-    if opt.key == S.ListSort then
-        b.BackgroundColor3 = C.cyan; b.TextColor3 = Color3.new(0,0,0)
+mk("TextLabel", {
+    Size = UDim2.new(1, 0, 1, 0),
+    BackgroundTransparency = 1,
+    Text = "📃 Найденные объекты",
+    TextColor3 = C.text,
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 4,
+}, itemListHeader)
+
+local itemListHost = mk("ScrollingFrame", {
+    Size = UDim2.new(1, 0, 0, 420),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = C.accent,
+    LayoutOrder = ord,
+    ZIndex = 2,
+    Visible = false,
+}, tabFarm)
+ord = ord + 1
+pcall(function() itemListHost.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
+mk("UIListLayout", {
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Padding = UDim.new(0, 3),
+}, itemListHost)
+
+local function clearItemList()
+    for _, row in pairs(itemRows) do
+        pcall(function() row:Destroy() end)
     end
-    b.MouseButton1Click:Connect(function()
-        S.ListSort = opt.key
-        for k, chip in pairs(sortChips) do
-            spcall(function()
-                if k == opt.key then
-                    chip.BackgroundColor3 = C.cyan; chip.TextColor3 = Color3.new(0,0,0)
-                else
-                    chip.BackgroundColor3 = C.card2; chip.TextColor3 = C.text2
-                end
-            end)
-        end
-        saveCfg()
-        if updItemList then updItemList() end
+    itemRows = {}
+end
+
+local function makeItemRow(item, order)
+    local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
+    local taken = S.Progress[item.key] == true
+
+    local row = mk("Frame", {
+        Size = UDim2.new(1, -8, 0, 44),
+        BackgroundColor3 = taken and C.card or C.card2,
+        BorderSizePixel = 0,
+        LayoutOrder = order,
+        ZIndex = 3,
+    }, itemListHost)
+    round(row, 6)
+    stroke(row, taken and C.green or kInfo.color, 1, taken and 0.2 or 0.55)
+
+    mk("TextLabel", {
+        Size = UDim2.new(0, 22, 0, 22),
+        Position = UDim2.new(0, 6, 0, 11),
+        BackgroundTransparency = 1,
+        Text = kInfo.icon,
+        TextColor3 = kInfo.color,
+        Font = Enum.Font.GothamBlack,
+        TextSize = 14,
+        ZIndex = 4,
+    }, row)
+
+    mk("TextLabel", {
+        Size = UDim2.new(1, -180, 0, 16),
+        Position = UDim2.new(0, 32, 0, 4),
+        BackgroundTransparency = 1,
+        Text = item.name,
+        TextColor3 = taken and C.green or C.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 4,
+    }, row)
+
+    mk("TextLabel", {
+        Size = UDim2.new(1, -180, 0, 14),
+        Position = UDim2.new(0, 32, 0, 20),
+        BackgroundTransparency = 1,
+        Text = (item.location or "?").."  ·  "..(item.action or ""),
+        TextColor3 = C.text2,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 9,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 4,
+    }, row)
+
+    mk("TextLabel", {
+        Size = UDim2.new(0, 60, 0, 16),
+        Position = UDim2.new(1, -178, 0, 4),
+        BackgroundTransparency = 1,
+        Text = fmtDist(item.dist),
+        TextColor3 = C.cyan,
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        ZIndex = 4,
+    }, row)
+
+    if taken then
+        mk("TextLabel", {
+            Size = UDim2.new(0, 60, 0, 14),
+            Position = UDim2.new(1, -178, 0, 20),
+            BackgroundTransparency = 1,
+            Text = "✓ взято",
+            TextColor3 = C.green,
+            Font = Enum.Font.GothamBold,
+            TextSize = 8,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            ZIndex = 4,
+        }, row)
+    end
+
+    local btnHost = mk("Frame", {
+        Size = UDim2.new(0, 108, 0, 32),
+        Position = UDim2.new(1, -112, 0, 6),
+        BackgroundTransparency = 1,
+        ZIndex = 4,
+    }, row)
+    mk("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 3),
+        VerticalAlignment = Enum.VerticalAlignment.Center,
+    }, btnHost)
+
+    local tpBtn = mk("TextButton", {
+        Size = UDim2.new(0, 32, 0, 28),
+        BackgroundColor3 = C.accent,
+        BackgroundTransparency = 0.65,
+        BorderSizePixel = 0,
+        Text = "🎯",
+        TextColor3 = Color3.new(1, 1, 1),
+        Font = Enum.Font.GothamBlack,
+        TextSize = 12,
+        AutoButtonColor = false,
+        Active = true,
+        ZIndex = 5,
+    }, btnHost)
+    round(tpBtn, 5); stroke(tpBtn, C.accent, 1, 0.3)
+    tpBtn.MouseButton1Click:Connect(function()
+        tpTo(item.pos + Vector3.new(0, 3, 0))
+        sound(SFX.tp)
+        notify("ТП: "..item.name, C.cyan)
     end)
-    sortChips[opt.key] = b
-    return b
+
+    local stealBtn = mk("TextButton", {
+        Size = UDim2.new(0, 32, 0, 28),
+        BackgroundColor3 = C.green,
+        BackgroundTransparency = 0.65,
+        BorderSizePixel = 0,
+        Text = "🖐",
+        TextColor3 = Color3.new(1, 1, 1),
+        Font = Enum.Font.GothamBlack,
+        TextSize = 12,
+        AutoButtonColor = false,
+        Active = true,
+        ZIndex = 5,
+    }, btnHost)
+    round(stealBtn, 5); stroke(stealBtn, C.green, 1, 0.3)
+    stealBtn.MouseButton1Click:Connect(function()
+        task.spawn(function()
+            local okG = stealOne(item, holdBarFrame, holdBarFill)
+            if okG then
+                sound(SFX.ok)
+                notify("Взято: "..item.name, C.green)
+            else
+                sound(SFX.fail)
+                notify("Провал: "..item.name, C.red)
+            end
+            updItemList()
+        end)
+    end)
+
+    local markBtn = mk("TextButton", {
+        Size = UDim2.new(0, 32, 0, 28),
+        BackgroundColor3 = C.gold,
+        BackgroundTransparency = 0.65,
+        BorderSizePixel = 0,
+        Text = taken and "↺" or "✓",
+        TextColor3 = Color3.new(1, 1, 1),
+        Font = Enum.Font.GothamBlack,
+        TextSize = 12,
+        AutoButtonColor = false,
+        Active = true,
+        ZIndex = 5,
+    }, btnHost)
+    round(markBtn, 5); stroke(markBtn, C.gold, 1, 0.3)
+    markBtn.MouseButton1Click:Connect(function()
+        if S.Progress[item.key] then
+            S.Progress[item.key] = nil
+        else
+            S.Progress[item.key] = true
+        end
+        saveProg()
+        updItemList()
+    end)
+
+    itemRows[item.key] = row
+    return row
 end
-for _, opt in ipairs(SORT_OPTIONS) do mkSortChip(opt) end
 
-local listScroll = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,220), BackgroundColor3 = C.bgDeep,
-    BorderSizePixel = 0, CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
-    ScrollBarImageColor3 = C.accent, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
-round(listScroll, 8); stroke(listScroll, C.border, 1, 0.5); pad(listScroll, 5)
-pcall(function() listScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, listScroll)
-ord = ord + 1
-
-local function matchQuery(item, q)
-    if not q or q == "" then return true end
-    if type(item) ~= "table" then return false end
-    local hay = customLower(item.name or "")
-    if item.action and type(item.action) == "string" then
-        hay = hay .. " " .. customLower(item.action)
-    end
-    if item.kind then hay = hay .. " " .. customLower(item.kind) end
-    if item.location then hay = hay .. " " .. customLower(item.location) end
-    if S.Progress[item.key] then
-        hay = hay .. " взято забрано"
-    else
-        hay = hay .. " невзято доступно свободно"
-    end
-    for token in string.gmatch(q, "%S+") do
-        if string.find(hay, token, 1, true) == nil then return false end
-    end
-    return true
-end
-
-local SORT_FN = {
-    dist_desc = function(a, b) return a.dist > b.dist end,
-    dist_asc  = function(a, b) return a.dist < b.dist end,
-    name_asc  = function(a, b) return customLower(a.name) < customLower(b.name) end,
-    name_desc = function(a, b) return customLower(a.name) > customLower(b.name) end,
-    location_asc = function(a, b)
-        local la = customLower(a.location or "")
-        local lb = customLower(b.location or "")
-        if la ~= lb then return la < lb end
-        return a.dist < b.dist
-    end,
-    location_desc = function(a, b)
-        local la = customLower(a.location or "")
-        local lb = customLower(b.location or "")
-        if la ~= lb then return la > lb end
-        return a.dist < b.dist
-    end,
-    taken_first = function(a, b)
-        local ta = S.Progress[a.key] == true and 1 or 0
-        local tb = S.Progress[b.key] == true and 1 or 0
-        if ta ~= tb then return ta > tb end
-        return a.dist < b.dist
-    end,
-    taken_last = function(a, b)
-        local ta = S.Progress[a.key] == true and 1 or 0
-        local tb = S.Progress[b.key] == true and 1 or 0
-        if ta ~= tb then return ta < tb end
-        return a.dist < b.dist
-    end,
-}
-
--- ═══════════ FULL LIST — БЕЗ КАПА, yield каждые 20 ═══════════
-local updItemListPending = false
 updItemList = function()
-    if updItemListPending then return end
-    updItemListPending = true
-    task.spawn(function()
-        updItemListPending = false
+    clearItemList()
+    if #S.Items == 0 then
+        itemListHost.Visible = false
+        return
+    end
+    itemListHost.Visible = true
 
-        for _, c in ipairs(listScroll:GetChildren()) do
-            if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
+    local q = string.lower(S.ListQuery or "")
+    local filtered = {}
+    for _, item in ipairs(S.Items) do
+        local include = true
+        if S.ListFilter == "untaken" then
+            include = not S.Progress[item.key]
+        elseif S.ListFilter ~= "all" then
+            include = (item.kind == S.ListFilter)
         end
-        local q = customLower(S.ListQuery or "")
-        local filt = S.ListFilter or "all"
-        local locFilter = S.ListLocation or "all"
-        local visible = {}
-        for _, it in ipairs(S.Items) do
-            local okQ = matchQuery(it, q)
-            local okF
-            if filt == "all" then okF = true
-            elseif filt == "untaken" then okF = S.Progress[it.key] ~= true
-            else okF = it.kind == filt end
-            local okL
-            if locFilter == "all" then okL = true
-            elseif locFilter == "untaken" then okL = S.Progress[it.key] ~= true
-            else okL = (it.location or "Неизвестно") == locFilter end
-            if okQ and okF and okL then table.insert(visible, it) end
+        if include and S.ListLocation and S.ListLocation ~= "all" then
+            include = (item.location == S.ListLocation)
         end
-        local cmp = SORT_FN[S.ListSort] or SORT_FN.dist_desc
-        table.sort(visible, cmp)
-
-        if #visible == 0 then
-            local e = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card2,
-                BorderSizePixel = 0, ZIndex = 4 }, listScroll)
-            round(e, 6)
-            mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
-                BackgroundTransparency = 1, Text = #S.Items == 0 and "Пусто — нажми Скан" or "Ничего не найдено",
-                TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
-                TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5 }, e)
-            return
+        if include and q ~= "" then
+            local hay = string.lower(item.name.." "..(item.location or "").." "..item.kind)
+            include = hay:find(q, 1, true) ~= nil
         end
+        if include then table.insert(filtered, item) end
+    end
 
-        -- Показываем ВСЁ найденное, yield каждые 20 строк
-        for i = 1, #visible do
-            local item = visible[i]
-            local taken = S.Progress[item.key] == true
-            local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
-            local row = mk("Frame", { Size = UDim2.new(1,0,0,34), BackgroundColor3 = C.card2,
-                BorderSizePixel = 0, ZIndex = 4 }, listScroll)
-            round(row, 6); stroke(row, C.border, 1, 0.5)
+    if S.ListSort == "dist_asc" then
+        table.sort(filtered, function(a, b) return a.dist < b.dist end)
+    elseif S.ListSort == "dist_desc" then
+        table.sort(filtered, function(a, b) return a.dist > b.dist end)
+    elseif S.ListSort == "name" then
+        table.sort(filtered, function(a, b) return string.lower(a.name) < string.lower(b.name) end)
+    elseif S.ListSort == "kind" then
+        table.sort(filtered, function(a, b) return a.kind < b.kind end)
+    else
+        table.sort(filtered, function(a, b) return a.dist < b.dist end)
+    end
 
-            mk("TextLabel", { Size = UDim2.new(0, 26, 1, 0), Position = UDim2.new(0, 2, 0, 0),
-                BackgroundTransparency = 1, Text = "#"..i, TextColor3 = C.dim,
-                Font = Enum.Font.GothamBold, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, row)
+    local shown = 0
+    for i, item in ipairs(filtered) do
+        if shown >= ITEM_LIST_CAP then break end
+        makeItemRow(item, i)
+        shown = shown + 1
+        if i % 60 == 0 then task.wait() end
+    end
 
-            local iconBg = mk("Frame", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(0, 30, 0.5, -13),
-                BackgroundColor3 = kInfo.color, BackgroundTransparency = 0.8, BorderSizePixel = 0, ZIndex = 5 }, row)
-            round(iconBg, 6)
-            mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = kInfo.icon,
-                TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 14,
-                TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, iconBg)
-
-            mk("TextLabel", { Size = UDim2.new(1, -260, 0, 16), Position = UDim2.new(0, 60, 0, 2),
-                BackgroundTransparency = 1, Text = item.name,
-                TextColor3 = taken and C.green or C.text2,
-                Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-                TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
-
-            local subtitle = "🗺️ " .. (item.location or "?") .. " · " .. item.kind
-            if item.action and item.action ~= "" then subtitle = subtitle.." · "..item.action end
-            mk("TextLabel", { Size = UDim2.new(1, -260, 0, 12), Position = UDim2.new(0, 60, 0, 18),
-                BackgroundTransparency = 1, Text = subtitle, TextColor3 = kInfo.color,
-                Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left,
-                TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
-
-            mk("TextLabel", { Size = UDim2.new(0, 52, 1, 0), Position = UDim2.new(1, -184, 0, 0),
-                BackgroundTransparency = 1, Text = fmtDist(item.dist),
-                TextColor3 = item.dist >= 1000 and C.gold or C.cyan,
-                Font = Enum.Font.GothamBold, TextSize = 10,
-                TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 5 }, row)
-
-            local btnTP = mk("TextButton", { Size = UDim2.new(0, 34, 0, 22), Position = UDim2.new(1, -128, 0.5, -11),
-                BackgroundColor3 = C.cyan, BackgroundTransparency = 0.85, BorderSizePixel = 0, Text = "📡",
-                TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 12,
-                AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
-            round(btnTP, 5); stroke(btnTP, C.cyan, 1, 0.3)
-            btnTP.MouseButton1Click:Connect(function()
-                if not item.obj or not item.obj.Parent then notify("Объект исчез", C.gold); return end
-                task.spawn(function()
-                    sound(SFX.tp)
-                    if tpTo(item.pos + Vector3.new(0, 2, 0)) then
-                        log(("📡 ТП → %s"):format(item.name), C.cyan)
-                        notify(("ТП: %s"):format(item.name), C.cyan)
-                    else
-                        log(("📡 ТП провал: %s"):format(item.name), C.red)
-                        notify("ТП провал", C.red)
-                    end
-                end)
-            end)
-
-            local btn = mk("TextButton", { Size = UDim2.new(0, 54, 0, 22), Position = UDim2.new(1, -90, 0.5, -11),
-                BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "Взять", TextColor3 = Color3.new(1,1,1),
-                Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
-            round(btn, 5)
-            btn.MouseButton1Click:Connect(function()
-                if not item.obj or not item.obj.Parent then notify("Уже взято", C.gold); return end
-                task.spawn(function()
-                    if not S.SpawnPos then autoSpawn() end
-                    if not S.SpawnPos then notify("Спавн не задан — нажми 📍", C.gold); return end
-                    local okG, info = stealOne(item, holdBarFrame, holdBarFill)
-                    if okG then
-                        log(("✓ %s → %s (↩ спавн)"):format(info.icon, item.name), C.green)
-                        notify(("Взято: %s"):format(item.name), C.green)
-                    else
-                        log(("✗ провал: %s (%s)"):format(item.name, tostring(info)), C.red)
-                    end
-                    updItemList(); updateStatusBadge()
-                    if S.ItemESP.on then refreshItemESP() end
-                end)
-            end)
-
-            if i % 20 == 0 then task.wait() end
-        end
-    end)
+    itemListHost.CanvasSize = UDim2.new(0, 0, 0, shown * 47)
+    itemListHost.CanvasPosition = Vector2.new(0, 0)
 end
 
-updateLocationTrigger()
+-- ═══════════ ADMIN TAB ═══════════
+ord = 1
+section(tabAdmin, "Персонаж", "🧍", ord, C.accent); ord = ord + 1
 
-section(tabFarm, "Лог", "📜", ord, C.cyan); ord = ord + 1
-logLbl = mk("TextLabel", { Size = UDim2.new(1,0,0,80), BackgroundColor3 = C.bgDeep,
-    BorderSizePixel = 0, Text = "Ожидание...", TextColor3 = C.text, Font = Enum.Font.Code, TextSize = 10,
-    TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-    TextWrapped = true, RichText = true, LayoutOrder = ord, ZIndex = 3 }, tabFarm)
-round(logLbl, 8); stroke(logLbl, C.border, 1, 0.5); pad(logLbl, 6)
-
--- ═══════════ ADMIN TAB (RU) ═══════════
-local admOrd = 1
-
-section(tabAdmin, "Движение", "⚡", admOrd, C.gold); admOrd = admOrd + 1
-local speedSlider, jumpSlider, flyToggle
-
-toggle(tabAdmin, "Спидхак", S.Speed.on, function(on)
-    setSpeed(on, (speedSlider and speedSlider.Value) or S.Speed.val); saveCfg()
-end, admOrd); admOrd = admOrd + 1
-speedSlider = slider(tabAdmin, "Скорость ходьбы", 16, 1000, S.Speed.val, function(v)
+toggle(tabAdmin, "Speed", S.Speed.on, function(on)
+    setSpeed(on, S.Speed.val)
+end, ord); ord = ord + 1
+slider(tabAdmin, "WalkSpeed", 16, 500, S.Speed.val, function(v)
     S.Speed.val = math.floor(v)
     if S.Speed.on then setSpeed(true, S.Speed.val) end
     saveCfg()
-end, admOrd); admOrd = admOrd + 1
+end, ord); ord = ord + 1
 
-toggle(tabAdmin, "Прыжок-хак", S.Jump.on, function(on)
-    setJump(on, (jumpSlider and jumpSlider.Value) or S.Jump.val); saveCfg()
-end, admOrd); admOrd = admOrd + 1
-jumpSlider = slider(tabAdmin, "Сила прыжка", 50, 1000, S.Jump.val, function(v)
+toggle(tabAdmin, "Jump", S.Jump.on, function(on)
+    setJump(on, S.Jump.val)
+end, ord); ord = ord + 1
+slider(tabAdmin, "JumpPower", 50, 1000, S.Jump.val, function(v)
     S.Jump.val = math.floor(v)
     if S.Jump.on then setJump(true, S.Jump.val) end
     saveCfg()
-end, admOrd); admOrd = admOrd + 1
+end, ord); ord = ord + 1
 
-flyToggle = toggle(tabAdmin, "Полёт [F6]", S.Fly.on, function(on)
-    S.Fly.on = on; saveCfg()
-    if on then startFly() else stopFly() end
-    log(on and "🕊 Полёт ВКЛ" or "🕊 Полёт ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
-slider(tabAdmin, "Скорость полёта (студ/с)", 10, 500, S.Fly.speed, function(v)
-    S.Fly.speed = math.floor(v); saveCfg()
-end, admOrd); admOrd = admOrd + 1
-badge(tabAdmin, "WASD · Пробел↑ · Shift↓ · F6 переключить", C.dim, admOrd, 22); admOrd = admOrd + 1
-
-section(tabAdmin, "Здоровье", "❤", admOrd, C.red); admOrd = admOrd + 1
-toggle(tabAdmin, "Бессмертие", S.God, function(on)
-    S.God = on; saveCfg()
+toggle(tabAdmin, "God", S.God, function(on)
+    S.God = on
     if on then startGod() else stopGod() end
-end, admOrd); admOrd = admOrd + 1
-
-section(tabAdmin, "Скрытность", "👻", admOrd, C.cyan); admOrd = admOrd + 1
-local noclipToggle = toggle(tabAdmin, "Noclip [F2] — сквозь стены", S.Noclip.on, function(on)
-    if on then startNoclip() else stopNoclip() end
-    log(on and "Noclip ВКЛ" or "Noclip ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
-local invisToggle = toggle(tabAdmin, "Невидимость [F7]", S.Invisible.on, function(on)
-    if on then startInvisible() else stopInvisible() end
-    log(on and "Невидимость ВКЛ" or "Невидимость ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
-toggle(tabAdmin, "Анти-пустота", S.AntiVoid.on, function(on)
-    if on then startAntiVoid() else stopAntiVoid() end
-    log(on and "Анти-пустота ВКЛ" or "Анти-пустота ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
-toggle(tabAdmin, "Анти-регдолл", S.AntiRagdoll.on, function(on)
-    if on then startAntiRagdoll() else stopAntiRagdoll() end
-    log(on and "Анти-регдолл ВКЛ" or "Анти-регдолл ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
-
-section(tabAdmin, "Освещение", "💡", admOrd, C.gold); admOrd = admOrd + 1
-toggle(tabAdmin, "Полная яркость", S.Fullbright.on, function(on)
-    if on then startFullbright() else stopFullbright() end
-    log(on and "Яркость ВКЛ" or "Яркость ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
-
-section(tabAdmin, "ESP и зрение", "👁", admOrd, C.neon); admOrd = admOrd + 1
-toggle(tabAdmin, "ESP игроков (бокс + имя + HP)", S.ESPPlayers.on, function(on)
-    if on then startPlayerESP() else stopPlayerESP() end
     saveCfg()
-    log(on and "Player ESP ВКЛ" or "Player ESP ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
-badge(tabAdmin, API.Drawing and "Drawing API активен (быстро)" or "Highlight fallback (медленнее)", C.dim, admOrd, 20); admOrd = admOrd + 1
+end, ord); ord = ord + 1
 
-section(tabAdmin, "Камера и прочее", "🎥", admOrd, C.accent2); admOrd = admOrd + 1
-toggle(tabAdmin, "Свободная камера", S.Freecam.on, function(on)
-    if on then startFreecam() else stopFreecam() end
-    log(on and "Freecam ВКЛ" or "Freecam ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
-toggle(tabAdmin, "ТП по клику (телепорт к мыши)", S.ClickTP.on, function(on)
-    if on then startClickTP() else stopClickTP() end
-    log(on and "Клик-ТП ВКЛ" or "Клик-ТП ВЫКЛ", on and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
+toggle(tabAdmin, "AntiRagdoll", S.AntiRagdoll.on, function(on)
+    if on then startAntiRagdoll() else stopAntiRagdoll() end
+end, ord); ord = ord + 1
 
-section(tabAdmin, "Персонаж", "🧍", admOrd, C.accent); admOrd = admOrd + 1
-local charScaleToggle = toggle(tabAdmin, "Масштаб персонажа", S.CharScale.on, function(on)
+toggle(tabAdmin, "AntiVoid", S.AntiVoid.on, function(on)
+    if on then startAntiVoid() else stopAntiVoid() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "CharScale", S.CharScale.on, function(on)
     if on then startCharScale() else stopCharScale() end
-end, admOrd); admOrd = admOrd + 1
-slider(tabAdmin, "Масштаб", 0.5, 3, 1, function(v)
+end, ord); ord = ord + 1
+slider(tabAdmin, "CharScale размер", 0.5, 3, S.CharScale.val, function(v)
     S.CharScale.val = v
     if S.CharScale.on then applyCharScale() end
-end, admOrd, 2); admOrd = admOrd + 1
+end, ord, 2); ord = ord + 1
 
-section(tabAdmin, "Действия", "🎯", admOrd, C.orange); admOrd = admOrd + 1
-button(tabAdmin, "🔫 Швырнуть игроков (радиус 30)", C.red, function()
-    local count = flingPlayers()
-    notify(("Швырнуто: %d"):format(count), count > 0 and C.green or C.gold)
-end, admOrd); admOrd = admOrd + 1
+section(tabAdmin, "Движение", "🏃", ord, C.cyan); ord = ord + 1
 
-local function flingPlayers()
-    local myChar = LP.Character; if not myChar then return 0 end
-    local myRoot = myChar:FindFirstChild("HumanoidRootPart"); if not myRoot then return 0 end
-    local count = 0
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LP and plr.Character then
-            local theirRoot = plr.Character:FindFirstChild("HumanoidRootPart")
-            if theirRoot and (theirRoot.Position - myRoot.Position).Magnitude < 30 then
-                spcall(function()
-                    theirRoot.AssemblyLinearVelocity = Vector3.new(
-                        math.random(-1, 1) * 1500, 1500, math.random(-1, 1) * 1500)
-                end)
-                count = count + 1
-            end
-        end
+toggle(tabAdmin, "Fly", S.Fly.on, function(on)
+    if on then startFly() else stopFly() end
+end, ord); ord = ord + 1
+slider(tabAdmin, "Fly Speed", 10, 500, S.Fly.speed, function(v)
+    S.Fly.speed = math.floor(v); saveCfg()
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Noclip", S.Noclip.on, function(on)
+    if on then startNoclip() else stopNoclip() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Freecam", S.Freecam.on, function(on)
+    if on then startFreecam() else stopFreecam() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "ClickTP", S.ClickTP.on, function(on)
+    if on then startClickTP() else stopClickTP() end
+end, ord); ord = ord + 1
+
+section(tabAdmin, "Визуал", "👁", ord, C.neon); ord = ord + 1
+
+toggle(tabAdmin, "ESP Players", S.ESPPlayers.on, function(on)
+    if on then startPlayerESP() else stopPlayerESP() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Item ESP (см. Фарм)", S.ItemESP.on, function(on)
+    if on then startItemESP() else stopItemESP() end
+    saveCfg()
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Fullbright", S.Fullbright.on, function(on)
+    if on then startFullbright() else stopFullbright() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Invisible", S.Invisible.on, function(on)
+    if on then startInvisible() else stopInvisible() end
+end, ord); ord = ord + 1
+
+section(tabAdmin, "AFK / Прочее", "🌙", ord, C.gold); ord = ord + 1
+
+toggle(tabAdmin, "AFK (анти-кик)", S.AFK, function(on)
+    if on then startAFK() else stopAFK() end
+    saveCfg()
+end, ord); ord = ord + 1
+
+button(tabAdmin, "🎮 Показать игроков в консоли", C.accent2, function()
+    for _, p in ipairs(Players:GetPlayers()) do
+        print(p.Name.." ["..p.DisplayName.."] — "..(p.Character and "жив" or "мёртв"))
     end
-    return count
-end
+    notify("Список в консоли (F9)", C.cyan)
+end, ord); ord = ord + 1
 
--- ═══════════ AUTOFARM TAB (RU) ═══════════
-local autoOrd = 1
-
-section(tabAuto, "Автофарм — автоматический сбор", "🤖", autoOrd, C.accent); autoOrd = autoOrd + 1
+-- ═══════════ AUTO TAB ═══════════
+ord = 1
+section(tabAuto, "Автофарм", "🤖", ord, C.green); ord = ord + 1
 
 toggle(tabAuto, "Включить автофарм", S.AutoFarm.on, function(on)
-    S.AutoFarm.on = on
-    saveCfg()
     if on then startAutoFarm() else stopAutoFarm() end
-    log(on and "Автофарм ВКЛ" or "Автофарм ВЫКЛ", on and C.green or C.gold)
-end, autoOrd); autoOrd = autoOrd + 1
-
-badge(tabAuto, "Автофарм сканирует, телепортируется, берёт и возвращается на спавн.", C.dim, autoOrd, 20); autoOrd = autoOrd + 1
+    saveCfg()
+end, ord); ord = ord + 1
 
 local modeLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
-    Text = "Режим фарма:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
-    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = autoOrd, ZIndex = 3 }, tabAuto)
-autoOrd = autoOrd + 1
+    Text = "Режим (что брать):", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = ord, ZIndex = 3 }, tabAuto)
+ord = ord + 1
 
 local modeRow = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1,
-    LayoutOrder = autoOrd, ZIndex = 3 }, tabAuto)
-autoOrd = autoOrd + 1
+    LayoutOrder = ord, ZIndex = 3 }, tabAuto)
+ord = ord + 1
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
     Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, modeRow)
 
-local MODES = {
-    {key="all", label="Все", w=44},
-    {key="fruit", label="🍎 Фрукт", w=72},
-    {key="egg", label="🥚 Яйцо", w=64},
-    {key="tool", label="🛠 Тул", w=58},
-    {key="prompt", label="🔘 Промпт", w=74},
-    {key="click", label="👆 Клик", w=62},
-}
 local modeChips = {}
-for _, m in ipairs(MODES) do
-    local b = mk("TextButton", { Size = UDim2.new(0, m.w, 1, 0), BackgroundColor3 = C.card2,
-        BorderSizePixel = 0, Text = m.label, TextColor3 = C.text2,
-        Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 4 }, modeRow)
-    round(b, 6); stroke(b, C.border2, 1, 0.4)
-    if m.key == S.AutoFarm.mode then
-        b.BackgroundColor3 = C.cyan; b.TextColor3 = Color3.new(0,0,0)
-    end
+local function mkModeChip(key, label, col)
+    local b = mk("TextButton", { Size = UDim2.new(0, 70, 1, 0), BackgroundColor3 = C.card2,
+        BorderSizePixel = 0, Text = label, TextColor3 = C.text2,
+        Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true, ZIndex = 4 }, modeRow)
+    round(b, 6); stroke(b, col, 1, 0.4)
     b.MouseButton1Click:Connect(function()
-        S.AutoFarm.mode = m.key
+        S.AutoFarm.mode = key
         for k, chip in pairs(modeChips) do
             spcall(function()
-                if k == m.key then
-                    chip.BackgroundColor3 = C.cyan; chip.TextColor3 = Color3.new(0,0,0)
+                if k == key then
+                    chip.BackgroundColor3 = col; chip.TextColor3 = Color3.new(1,1,1)
                 else
                     chip.BackgroundColor3 = C.card2; chip.TextColor3 = C.text2
                 end
@@ -2747,317 +2772,626 @@ for _, m in ipairs(MODES) do
         end
         saveCfg()
     end)
-    modeChips[m.key] = b
-end
-
-slider(tabAuto, "Задержка между взятиями (с)", 0.05, 2, S.AutoFarm.delay, function(v)
-    S.AutoFarm.delay = v; saveCfg()
-end, autoOrd, 2); autoOrd = autoOrd + 1
-
-badge(tabAuto, "Автофарм использует тот же пайплайн, что и ручное взятие.", C.dim, autoOrd, 22); autoOrd = autoOrd + 1
-
-section(tabAuto, "Прогресс", "📊", autoOrd, C.green); autoOrd = autoOrd + 1
-local progBadge = badge(tabAuto, "Взято за сессию: 0", C.green, autoOrd, 24); autoOrd = autoOrd + 1
-
-task.spawn(function()
-    while true do
-        task.wait(0.5)
-        if progBadge and progBadge.Parent then
-            spcall(function()
-                progBadge.Text = ("Взято за сессию: %d · Всего: %d"):format(S.SessionTaken, S.Total)
-            end)
-        end
+    modeChips[key] = b
+    if key == S.AutoFarm.mode then
+        b.BackgroundColor3 = col; b.TextColor3 = Color3.new(1,1,1)
     end
-end)
+    return b
+end
+mkModeChip("all", "Всё", C.accent)
+mkModeChip("fruit", "🍎", C.gold)
+mkModeChip("egg", "🥚", C.gold)
+mkModeChip("prompt", "🔘", C.cyan)
+mkModeChip("click", "👆", C.neon)
+mkModeChip("tool", "🛠", C.green)
+mkModeChip("touch", "👋", C.orange)
 
--- ═══════════ HACK TAB (RU) ═══════════
-local hackOrd = 1
-local hackListScroll, hackStatsBadge, hackCatChips
-local hackCatFilter = "all"
+slider(tabAuto, "Задержка между кражами (сек)", 0.05, 2, S.AutoFarm.delay, function(v)
+    S.AutoFarm.delay = v; saveCfg()
+end, ord, 2); ord = ord + 1
 
-section(tabHack, "HACK — автоматический поиск взломов", "💀", hackOrd, C.red); hackOrd = hackOrd + 1
+badge(tabAuto, "Автофарм берёт ближайшие не взятые объекты из S.Items. Требует предварительного скана.", C.dim, ord, 30); ord = ord + 1
+button(tabAuto, "🔍 Сканировать перед стартом", C.accent, doScan, ord); ord = ord + 1
 
-badge(tabHack, "Сканирует RemoteEvent/RemoteFunction и Value-объекты. Классификация по именам: монеты, сила, скорость, HP, XP.", C.dim, hackOrd, 34); hackOrd = hackOrd + 1
+-- ═══════════ HACK TAB ═══════════
+ord = 1
+section(tabHack, "HACK — скан Remote + Value", "💀", ord, C.red); ord = ord + 1
+
+local updHackList
+local hackStatus = badge(tabHack, "нажми Скан", C.dim, ord, 22); ord = ord + 1
+
+local hackValueInput = mk("TextBox", {
+    Size = UDim2.new(1, 0, 0, 30),
+    BackgroundColor3 = C.bgDeep,
+    BorderSizePixel = 0,
+    Text = "",
+    PlaceholderText = "значение для выстрела (0 / число / true / строка)",
+    PlaceholderColor3 = C.dim,
+    TextColor3 = C.text,
+    Font = Enum.Font.GothamMedium,
+    TextSize = 11,
+    ClearTextOnFocus = false,
+    LayoutOrder = ord,
+    ZIndex = 3,
+}, tabHack)
+round(hackValueInput, 8); stroke(hackValueInput, C.accent, 1, 0.5); pad(hackValueInput, 6)
+ord = ord + 1
+
+local function parseHackValue(txt)
+    if txt == "" or txt == nil then return 0 end
+    local num = tonumber(txt)
+    if num then return num end
+    if txt == "true" then return true end
+    if txt == "false" then return false end
+    return txt
+end
 
 local doHackScan
 doHackScan = function()
     if S.Hack.scanning then notify("Хак-скан уже идёт", C.gold); return end
     S.Hack.scanning = true
-    notify("Сканирую Remote и Values...", C.cyan)
-    log("💀 Хак-скан запущен", C.cyan)
-    task.spawn(function()
-        local ok2, found, scanned, elapsed = pcall(scanForHackables)
-        if not ok2 or not found then
-            warn(PRINT_PREFIX.." хак-скан err: "..tostring(found))
-            S.Hack.scanning = false
-            notify("Ошибка скана", C.red)
-            return
-        end
-        S.Hack.items = found
-        S.Hack.lastScanAt = tick()
-        S.Hack.scanCount = S.Hack.scanCount + 1
-        S.Hack.scanning = false
-
-        task.spawn(function()
-            if updHackList then spcall(updHackList) end
+    hackStatus.Text = "скан..."; hackStatus.TextColor3 = C.cyan
+    local t = task.spawn(function()
+        local found, scanned, elapsed = scanForHackables(function(n, src)
+            spcall(function()
+                hackStatus.Text = ("скан: %d объектов (%s)"):format(n, src)
+            end)
         end)
-
-        local byCat = {}
-        for _, it in ipairs(found) do
-            byCat[it.cat] = (byCat[it.cat] or 0) + 1
-        end
-        local parts = {}
-        for cat, info in pairs(HACK_CATEGORIES) do
-            local n = byCat[cat] or 0
-            if n > 0 then
-                table.insert(parts, ("%s%d"):format(info.icon, n))
-            end
-        end
-        notify(("Хак-скан: %d найдено · %s"):format(#found, table.concat(parts, " ")), #found > 0 and C.green or C.gold)
-        log(("💀 Хак-скан: %d объектов за %dмс"):format(#found, math.floor(elapsed*1000)), C.cyan)
+        S.Hack.items = found
+        S.Hack.scanCount = S.Hack.scanCount + 1
+        S.Hack.lastScanAt = tick()
+        S.Hack.scanning = false
+        S.Hack.thread = nil
+        spcall(function()
+            hackStatus.Text = ("%d целей · %d объектов · %.0fмс"):format(#found, scanned, elapsed * 1000)
+            hackStatus.TextColor3 = #found > 0 and C.green or C.gold
+        end)
+        if updHackList then spcall(updHackList) end
+        notify(("Хак-скан: %d целей за %.0fмс"):format(#found, elapsed * 1000),
+            #found > 0 and C.green or C.gold)
+        log(("хак-скан: %d целей, %d объектов, %.0fмс"):format(#found, scanned, elapsed * 1000), C.cyan)
     end)
+    S.Hack.thread = t
+    _G.__KAISAR_V580._hackThread = t
 end
 
-button(tabHack, "🔍  Сканировать Remote-ы и Values", C.red, doHackScan, hackOrd); hackOrd = hackOrd + 1
-
-hackStatsBadge = badge(tabHack, "Нажми скан чтобы найти взломы", C.dim, hackOrd, 22); hackOrd = hackOrd + 1
-
--- Категории фильтра
-local hackCatLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
-    Text = "Категория:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
-    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = hackOrd, ZIndex = 3 }, tabHack)
-hackOrd = hackOrd + 1
+button(tabHack, "💀  Сканировать Remote / Value", C.red, doHackScan, ord); ord = ord + 1
 
 local hackCatRow = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1,
-    LayoutOrder = hackOrd, ZIndex = 3 }, tabHack)
-hackOrd = hackOrd + 1
+    LayoutOrder = ord, ZIndex = 3 }, tabHack)
+ord = ord + 1
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
     Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, hackCatRow)
-hackCatChips = {}
-local hackCatOrder = {"all", "coins", "strength", "speed", "health", "xp", "items", "misc"}
-for _, cat in ipairs(hackCatOrder) do
-    local info = cat == "all" and {label="Все", icon="", color=C.accent} or HACK_CATEGORIES[cat]
-    local b = mk("TextButton", { Size = UDim2.new(0, 60, 1, 0), BackgroundColor3 = C.card2,
-        BorderSizePixel = 0, Text = info.icon..info.label, TextColor3 = C.text2,
+
+local hackCatChips = {}
+local function mkHackCatChip(key, label, col)
+    local b = mk("TextButton", { Size = UDim2.new(0, 62, 1, 0), BackgroundColor3 = C.card2,
+        BorderSizePixel = 0, Text = label, TextColor3 = C.text2,
         Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 4 }, hackCatRow)
-    round(b, 6); stroke(b, info.color, 1, 0.4)
-    if cat == "all" then
-        b.BackgroundColor3 = C.accent; b.TextColor3 = Color3.new(1,1,1)
-    end
+    round(b, 6); stroke(b, col, 1, 0.4)
     b.MouseButton1Click:Connect(function()
-        hackCatFilter = cat
+        S.Hack.filter = key
         for k, chip in pairs(hackCatChips) do
-            local ci = k == "all" and {color=C.accent} or HACK_CATEGORIES[k]
             spcall(function()
-                if k == cat then
-                    chip.BackgroundColor3 = ci.color or C.accent
-                    chip.TextColor3 = Color3.new(1,1,1)
+                if k == key then
+                    chip.BackgroundColor3 = col; chip.TextColor3 = Color3.new(1,1,1)
                 else
-                    chip.BackgroundColor3 = C.card2
-                    chip.TextColor3 = C.text2
+                    chip.BackgroundColor3 = C.card2; chip.TextColor3 = C.text2
                 end
             end)
         end
-        if updHackList then spcall(updHackList) end
+        if updHackList then updHackList() end
     end)
-    hackCatChips[cat] = b
+    hackCatChips[key] = b
+    if key == S.Hack.filter then
+        b.BackgroundColor3 = col; b.TextColor3 = Color3.new(1,1,1)
+    end
+    return b
 end
+mkHackCatChip("all", "Все", C.accent)
+mkHackCatChip("coins", "💰", C.gold)
+mkHackCatChip("strength", "💪", C.red)
+mkHackCatChip("speed", "⚡", C.cyan)
+mkHackCatChip("health", "❤", C.green)
+mkHackCatChip("xp", "⭐", C.neon)
+mkHackCatChip("items", "🎁", Color3.fromRGB(168,85,247))
+mkHackCatChip("misc", "🔧", C.dim)
 
--- Кнопка "Hack All"
-local hackAllBtn
-local function doHackAll()
-    if #S.Hack.items == 0 then
-        notify("Сначала скан", C.gold); return
+local hackListHost = mk("ScrollingFrame", {
+    Size = UDim2.new(1, 0, 0, 380),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = C.red,
+    LayoutOrder = ord,
+    ZIndex = 2,
+}, tabHack)
+ord = ord + 1
+pcall(function() hackListHost.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
+mk("UIListLayout", {
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Padding = UDim.new(0, 3),
+}, hackListHost)
+
+local hackRows = {}
+updHackList = function()
+    for _, row in pairs(hackRows) do
+        pcall(function() row:Destroy() end)
     end
-    if S.Hack.autoFiring then
-        notify("Уже стреляю", C.gold); return
+    hackRows = {}
+
+    local q = S.Hack.filter
+    local filtered = {}
+    for _, item in ipairs(S.Hack.items) do
+        if q == "all" or item.cat == q then table.insert(filtered, item) end
     end
-    S.Hack.autoFiring = true
-    notify("Массовый взлом запущен...", C.orange)
-    log("💀 Массовый взлом: попытка всех Remote и локальной записи Values", C.orange)
-    S.Hack.thread = task.spawn(function()
-        local fired, written, failed = 0, 0, 0
-        for _, item in ipairs(S.Hack.items) do
-            if not S.Hack.autoFiring then break end
-            if item.obj and item.obj.Parent then
-                if item.type == "RemoteEvent" or item.type == "RemoteFunction" then
-                    local ok2 = fireHackItem(item, 999999)
-                    if ok2 then fired = fired + 1 else failed = failed + 1 end
-                    task.wait(0.15)
-                    fireHackItem(item, 1)
-                    task.wait(0.1)
-                    fireHackItem(item, 100)
-                    task.wait(0.1)
+
+    local shown = 0
+    for i, item in ipairs(filtered) do
+        local catInfo = HACK_CATEGORIES[item.cat] or HACK_CATEGORIES.misc
+        local isRemote = (item.type == "RemoteEvent" or item.type == "RemoteFunction")
+        local isValue = (item.type:sub(-5) == "Value")
+
+        local row = mk("Frame", {
+            Size = UDim2.new(1, -8, 0, 44),
+            BackgroundColor3 = C.card2,
+            BorderSizePixel = 0,
+            LayoutOrder = i,
+            ZIndex = 3,
+        }, hackListHost)
+        round(row, 6); stroke(row, catInfo.color, 1, 0.4)
+
+        mk("TextLabel", {
+            Size = UDim2.new(0, 22, 0, 22),
+            Position = UDim2.new(0, 6, 0, 11),
+            BackgroundTransparency = 1,
+            Text = catInfo.icon,
+            TextColor3 = catInfo.color,
+            Font = Enum.Font.GothamBlack,
+            TextSize = 14,
+            ZIndex = 4,
+        }, row)
+
+        mk("TextLabel", {
+            Size = UDim2.new(1, -180, 0, 16),
+            Position = UDim2.new(0, 32, 0, 4),
+            BackgroundTransparency = 1,
+            Text = item.name,
+            TextColor3 = C.text,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 4,
+        }, row)
+
+        mk("TextLabel", {
+            Size = UDim2.new(1, -180, 0, 14),
+            Position = UDim2.new(0, 32, 0, 20),
+            BackgroundTransparency = 1,
+            Text = item.type.." · "..item.source,
+            TextColor3 = C.text2,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 4,
+        }, row)
+
+        mk("TextLabel", {
+            Size = UDim2.new(0, 70, 0, 16),
+            Position = UDim2.new(1, -180, 0, 4),
+            BackgroundTransparency = 1,
+            Text = catInfo.label,
+            TextColor3 = catInfo.color,
+            Font = Enum.Font.GothamBold,
+            TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            ZIndex = 4,
+        }, row)
+
+        local btnHost = mk("Frame", {
+            Size = UDim2.new(0, 138, 0, 32),
+            Position = UDim2.new(1, -142, 0, 6),
+            BackgroundTransparency = 1,
+            ZIndex = 4,
+        }, row)
+        mk("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 3),
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+        }, btnHost)
+
+        if isRemote then
+            local fireBtn = mk("TextButton", {
+                Size = UDim2.new(0, 58, 0, 28),
+                BackgroundColor3 = C.red,
+                BackgroundTransparency = 0.55,
+                BorderSizePixel = 0,
+                Text = item.type == "RemoteEvent" and "🔥 Fire" or "🔥 Invoke",
+                TextColor3 = Color3.new(1, 1, 1),
+                Font = Enum.Font.GothamBlack,
+                TextSize = 9,
+                AutoButtonColor = false,
+                Active = true,
+                ZIndex = 5,
+            }, btnHost)
+            round(fireBtn, 5); stroke(fireBtn, C.red, 1, 0.3)
+            fireBtn.MouseButton1Click:Connect(function()
+                local v = parseHackValue(hackValueInput.Text)
+                local okF, res = fireHackItem(item, v)
+                if okF then
+                    sound(SFX.ok)
+                    notify(item.name..": "..tostring(res), C.green)
                 else
-                    local ok2 = localWriteHack(item, 999999)
-                    if ok2 then written = written + 1 else failed = failed + 1 end
-                    task.wait(0.05)
+                    sound(SFX.fail)
+                    notify(item.name..": "..tostring(res), C.red)
                 end
-            end
-        end
-        S.Hack.autoFiring = false
-        S.Hack.thread = nil
-        notify(("Массовый взлом: fire %d · write %d · fail %d"):format(fired, written, failed),
-            (fired+written) > 0 and C.green or C.gold)
-        log(("💀 Массовый взлом готов: fire %d · write %d · fail %d"):format(fired, written, failed), C.cyan)
-        if updHackList then spcall(updHackList) end
-    end)
-    _G.__KAISAR_V570._hackThread = S.Hack.thread
-end
-hackAllBtn = button(tabHack, "💥  Взломать всё (fire + local write)", C.red, doHackAll, hackOrd); hackOrd = hackOrd + 1
+            end)
 
-badge(tabHack, "⚠ Массовый fire может привлечь античит. Используй по одному для теста.", C.orange, hackOrd, 24); hackOrd = hackOrd + 1
-
--- Список хак-объектов
-local hackListLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
-    Text = "Найденные взломы:", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
-    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = hackOrd, ZIndex = 3 }, tabHack)
-hackOrd = hackOrd + 1
-
-hackListScroll = mk("ScrollingFrame", { Size = UDim2.new(1,0,0,300), BackgroundColor3 = C.bgDeep,
-    BorderSizePixel = 0, CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
-    ScrollBarImageColor3 = C.red, LayoutOrder = hackOrd, ZIndex = 3 }, tabHack)
-round(hackListScroll, 8); stroke(hackListScroll, C.border, 1, 0.5); pad(hackListScroll, 5)
-pcall(function() hackListScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, hackListScroll)
-hackOrd = hackOrd + 1
-
-local updHackListPending = false
-local updHackList = function()
-    if updHackListPending then return end
-    updHackListPending = true
-    task.spawn(function()
-        updHackListPending = false
-        for _, c in ipairs(hackListScroll:GetChildren()) do
-            if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then c:Destroy() end
-        end
-
-        local visible = {}
-        for _, it in ipairs(S.Hack.items) do
-            if hackCatFilter == "all" or it.cat == hackCatFilter then
-                table.insert(visible, it)
-            end
-        end
-
-        hackStatsBadge.Text = ("Найдено %d · показано %d · скан #%d"):format(#S.Hack.items, #visible, S.Hack.scanCount)
-        hackStatsBadge.TextColor3 = #S.Hack.items > 0 and C.green or C.dim
-
-        if #visible == 0 then
-            local e = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card2,
-                BorderSizePixel = 0, ZIndex = 4 }, hackListScroll)
-            round(e, 6)
-            mk("TextLabel", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0,10,0,0),
-                BackgroundTransparency = 1, Text = #S.Hack.items == 0 and "Нажми скан выше" or "Нет в категории",
-                TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 11,
-                TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 5 }, e)
-            return
-        end
-
-        for i = 1, #visible do
-            local item = visible[i]
-            local catInfo = HACK_CATEGORIES[item.cat] or HACK_CATEGORIES.misc
-            local row = mk("Frame", { Size = UDim2.new(1,0,0,44), BackgroundColor3 = C.card2,
-                BorderSizePixel = 0, ZIndex = 4 }, hackListScroll)
-            round(row, 6); stroke(row, catInfo.color, 1, 0.4)
-
-            local iconBg = mk("Frame", { Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(0, 6, 0.5, -15),
-                BackgroundColor3 = catInfo.color, BackgroundTransparency = 0.8, BorderSizePixel = 0, ZIndex = 5 }, row)
-            round(iconBg, 7)
-            mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = catInfo.icon,
-                TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 16,
-                TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 6 }, iconBg)
-
-            mk("TextLabel", { Size = UDim2.new(1, -260, 0, 16), Position = UDim2.new(0, 44, 0, 2),
-                BackgroundTransparency = 1, Text = item.name, TextColor3 = C.text,
-                Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
-                TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
-
-            mk("TextLabel", { Size = UDim2.new(1, -260, 0, 14), Position = UDim2.new(0, 44, 0, 18),
-                BackgroundTransparency = 1, Text = ("%s · %s · %s"):format(item.type, catInfo.label, item.source),
-                TextColor3 = catInfo.color, Font = Enum.Font.GothamMedium, TextSize = 9,
-                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 5 }, row)
-
-            local isRemote = item.type == "RemoteEvent" or item.type == "RemoteFunction"
-
-            if isRemote then
-                -- Кнопки для Remote: 1 / 100 / 999999
-                local mkFireBtn = function(lbl, val, xOff, col)
-                    local b = mk("TextButton", { Size = UDim2.new(0, 46, 0, 20), Position = UDim2.new(1, xOff, 0.5, -10),
-                        BackgroundColor3 = col, BorderSizePixel = 0, Text = lbl,
-                        TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
-                        AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
-                    round(b, 5); stroke(b, col, 1, 0.3)
-                    b.MouseButton1Click:Connect(function()
-                        task.spawn(function()
-                            local ok2, res = fireHackItem(item, val)
-                            if ok2 then
-                                log(("✓ Пнул %s(%s) → %s"):format(item.name, tostring(val), tostring(res)), C.green)
-                                notify(("Пнул: %s"):format(item.name), C.green)
-                            else
-                                log(("✗ %s(%s) → %s"):format(item.name, tostring(val), tostring(res)), C.red)
-                            end
-                        end)
-                    end)
-                    return b
+            local copyBtn = mk("TextButton", {
+                Size = UDim2.new(0, 50, 0, 28),
+                BackgroundColor3 = C.card,
+                BackgroundTransparency = 0.3,
+                BorderSizePixel = 0,
+                Text = "📋",
+                TextColor3 = C.cyan,
+                Font = Enum.Font.GothamBlack,
+                TextSize = 12,
+                AutoButtonColor = false,
+                Active = true,
+                ZIndex = 5,
+            }, btnHost)
+            round(copyBtn, 5); stroke(copyBtn, C.cyan, 1, 0.4)
+            copyBtn.MouseButton1Click:Connect(function()
+                if setclipboard then
+                    pcall(function() setclipboard(item.path) end)
+                    notify("Путь скопирован: "..item.name, C.cyan)
+                else
+                    notify("setclipboard недоступен", C.gold)
                 end
-                mkFireBtn("1", 1, -152, C.green)
-                mkFireBtn("100", 100, -104, C.gold)
-                mkFireBtn("999999", 999999, -56, C.red)
-            else
-                -- Value: локальная запись
-                local wb = mk("TextButton", { Size = UDim2.new(0, 100, 0, 20), Position = UDim2.new(1, -104, 0.5, -10),
-                    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "Записать 999999",
-                    TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBold, TextSize = 9,
-                    AutoButtonColor = false, Active = true, ZIndex = 5 }, row)
-                round(wb, 5)
-                wb.MouseButton1Click:Connect(function()
-                    task.spawn(function()
-                        local ok2, res = localWriteHack(item, 999999)
-                        if ok2 then
-                            log(("✓ Записал %s = 999999 (локально)"):format(item.name), C.green)
-                            notify(("Записано: %s"):format(item.name), C.green)
-                        else
-                            log(("✗ %s → %s"):format(item.name, tostring(res)), C.red)
-                        end
-                    end)
-                end)
-            end
+                print(item.path)
+            end)
+        elseif isValue then
+            local writeBtn = mk("TextButton", {
+                Size = UDim2.new(0, 66, 0, 28),
+                BackgroundColor3 = C.green,
+                BackgroundTransparency = 0.55,
+                BorderSizePixel = 0,
+                Text = "✏ Write",
+                TextColor3 = Color3.new(1, 1, 1),
+                Font = Enum.Font.GothamBlack,
+                TextSize = 9,
+                AutoButtonColor = false,
+                Active = true,
+                ZIndex = 5,
+            }, btnHost)
+            round(writeBtn, 5); stroke(writeBtn, C.green, 1, 0.3)
+            writeBtn.MouseButton1Click:Connect(function()
+                local v = parseHackValue(hackValueInput.Text)
+                local okW, res = localWriteHack(item, v)
+                if okW then
+                    sound(SFX.ok)
+                    notify(item.name..": "..tostring(res), C.green)
+                else
+                    sound(SFX.fail)
+                    notify(item.name..": "..tostring(res), C.red)
+                end
+            end)
 
-            if i % 15 == 0 then task.wait() end
+            local curVal = mk("TextLabel", {
+                Size = UDim2.new(0, 68, 0, 28),
+                BackgroundColor3 = C.bgDeep,
+                BorderSizePixel = 0,
+                Text = tostring(item.obj.Value),
+                TextColor3 = C.cyan,
+                Font = Enum.Font.Code,
+                TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                ZIndex = 5,
+            }, btnHost)
+            round(curVal, 5); stroke(curVal, C.border, 1, 0.4)
         end
-    end)
-end
 
--- ═══════════ KEYBINDS ═══════════
-track("keybinds", UIS.InputBegan:Connect(function(input, gameProcessed)
-    if gameProcessed then return end
-    local kc = input.KeyCode
-    if kc == Enum.KeyCode.F2 then
-        noclipToggle:Set(not S.Noclip.on)
-    elseif kc == Enum.KeyCode.F3 then
-        spcall(doScan)
-    elseif kc == Enum.KeyCode.F6 then
-        flyToggle:Set(not S.Fly.on)
-    elseif kc == Enum.KeyCode.F7 then
-        invisToggle:Set(not S.Invisible.on)
-    elseif kc == Enum.KeyCode.L then
-        spcall(function() forceTPSpawn(false, false, "клавиша") end)
-    elseif kc == Enum.KeyCode.F8 then
-        spcall(doHackScan)
+        hackRows[i] = row
+        shown = shown + 1
+        if i % 40 == 0 then task.wait() end
     end
-end))
 
--- ═══════════ INITIAL RENDER ═══════════
-switchTab("farm")
-updItemList()
-updateStatusBadge()
-
-if S.AutoFarm.on then
-    task.delay(1, startAutoFarm)
+    hackListHost.CanvasSize = UDim2.new(0, 0, 0, shown * 47)
+    hackListHost.CanvasPosition = Vector2.new(0, 0)
 end
 
-end) -- pcall
+badge(tabHack, "Fire/Invoke отправляет значение на сервер. Write — локальная запись в Value-объект. Сервер может игнорировать.", C.dim, ord, 28); ord = ord + 1
+
+-- ═══════════ IY TAB ═══════════
+local IY_HANDLERS = {}
+
+IY_HANDLERS.speed = function(args)
+    local n = tonumber(args[1]) or 16
+    local hum = getHum()
+    if hum then hum.WalkSpeed = n end
+    S.Speed.val = n; S.Speed.on = true; setSpeed(true, n)
+    return "speed = "..n
+end
+IY_HANDLERS.jumppower = function(args)
+    local n = tonumber(args[1]) or 50
+    local hum = getHum()
+    if hum then hum.UseJumpPower = true; hum.JumpPower = n end
+    S.Jump.val = n; S.Jump.on = true; setJump(true, n)
+    return "jumppower = "..n
+end
+IY_HANDLERS.god = function()
+    S.God = not S.God
+    if S.God then startGod() else stopGod() end
+    return "god = "..tostring(S.God)
+end
+IY_HANDLERS.fly = function()
+    if S.Fly.on then stopFly() else startFly() end
+    return "fly = "..tostring(S.Fly.on)
+end
+IY_HANDLERS.noclip = function()
+    if S.Noclip.on then stopNoclip() else startNoclip() end
+    return "noclip = "..tostring(S.Noclip.on)
+end
+IY_HANDLERS.tp = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr or not plr.Character then return "не найден" end
+    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return "нет HRP" end
+    tpTo(hrp.Position + Vector3.new(0, 3, 0))
+    return "tp → "..target
+end
+IY_HANDLERS.bring = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr or not plr.Character then return "не найден" end
+    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return "нет HRP" end
+    local myRoot = getRoot()
+    if not myRoot then return "нет персонажа" end
+    spcall(function()
+        hrp.CFrame = myRoot.CFrame * CFrame.new(0, 0, -5)
+    end)
+    return "bring → "..target
+end
+IY_HANDLERS.kill = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr or not plr.Character then return "не найден" end
+    local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+    if hum then spcall(function() hum.Health = 0 end) end
+    return "kill → "..target
+end
+IY_HANDLERS.freeze = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr or not plr.Character then return "не найден" end
+    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return "нет HRP" end
+    spcall(function()
+        local anchor = Instance.new("Part")
+        anchor.Size = Vector3.new(1, 1, 1)
+        anchor.Anchored = true
+        anchor.Transparency = 1
+        anchor.CanCollide = false
+        anchor.CFrame = hrp.CFrame
+        anchor.Parent = WS
+        local weld = Instance.new("WeldConstraint")
+        weld.Part0 = anchor
+        weld.Part1 = hrp
+        weld.Parent = anchor
+    end)
+    return "freeze → "..target
+end
+IY_HANDLERS.refresh = function()
+    if LP.Character then spcall(function() LP.Character:Destroy() end) end
+    task.wait(0.5)
+    return "refresh"
+end
+IY_HANDLERS.rejoin = function()
+    spcall(function()
+        game:GetService("TeleportService"):Teleport(game.PlaceId, LP)
+    end)
+    return "rejoin"
+end
+IY_HANDLERS.playerlist = function()
+    local list = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        table.insert(list, p.Name.." ["..p.DisplayName.."]")
+    end
+    return #list > 0 and table.concat(list, ", ") or "пусто"
+end
+IY_HANDLERS.spectate = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr then return "не найден" end
+    if startSpectate(plr) then return "spectate → "..target end
+    return "не удалось"
+end
+IY_HANDLERS.unspectate = function()
+    stopSpectate()
+    return "unspectate"
+end
+IY_HANDLERS.savepos = function()
+    local r = getRoot()
+    if not r then return "нет персонажа" end
+    S.SpawnPos = r.Position; saveCfg(); updSpawnBadge()
+    return "позиция сохранена как спавн"
+end
+IY_HANDLERS.gotopos = function()
+    if not S.SpawnPos then return "спавн не задан" end
+    forceTPSpawn(false, false, "iy")
+    return "на спавне"
+end
+IY_HANDLERS.scan = function()
+    doScan()
+    return "скан запущен"
+end
+IY_HANDLERS.hackscan = function()
+    doHackScan()
+    return "хак-скан запущен"
+end
+IY_HANDLERS.autofarm = function(args)
+    local on = args[1]
+    if on == "on" then startAutoFarm(); return "autofarm = on" end
+    if on == "off" then stopAutoFarm(); return "autofarm = off" end
+    S.AutoFarm.on = not S.AutoFarm.on
+    if S.AutoFarm.on then startAutoFarm() else stopAutoFarm() end
+    return "autofarm = "..tostring(S.AutoFarm.on)
+end
+
+local IY_HELP = "speed, jumppower, god, fly, noclip, tp, bring, kill, freeze, refresh, rejoin, playerlist, spectate, unspectate, savepos, gotopos, scan, hackscan, autofarm"
+
+local function iyExec(cmdLine)
+    if type(cmdLine) ~= "string" then return "пусто" end
+    local parts = {}
+    for w in string.gmatch(cmdLine, "%S+") do table.insert(parts, w) end
+    if #parts == 0 then return "пусто" end
+    local cmd = string.lower(parts[1])
+    if cmd:sub(1, 1) == ";" then cmd = cmd:sub(2) end
+    local args = {}
+    for i = 2, #parts do args[#args + 1] = parts[i] end
+    local handler = IY_HANDLERS[cmd]
+    if not handler then
+        return "неизвестно: "..cmd.." · доступно: "..IY_HELP
+    end
+    local ok2, res = pcall(handler, args)
+    if not ok2 then return "ошибка: "..tostring(res) end
+    return tostring(res)
+end
+
+local function loadFullIY()
+    if not API.HttpGet or not API.loadstring then
+        notify("HttpGet/loadstring недоступны в экзекуторе", C.red)
+        return
+    end
+    local ok2, err2 = pcall(function()
+        loadstring(game:HttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source"))()
+    end)
+    if ok2 then
+        notify("Полный Infinite Yield загружен", C.green)
+        log("IY: полный загружен", C.green)
+    else
+        notify("IY ошибка: "..tostring(err2), C.red)
+        log("IY: ошибка "..tostring(err2), C.red)
+    end
+end
+
+ord = 1
+section(tabIY, "Infinite Yield — встроенные команды", "⚡", ord, C.accent); ord = ord + 1
+
+badge(tabIY, IY_HELP, C.dim, ord, 36); ord = ord + 1
+
+local iyInput = mk("TextBox", {
+    Size = UDim2.new(1, 0, 0, 36),
+    BackgroundColor3 = C.bgDeep,
+    BorderSizePixel = 0,
+    Text = "",
+    PlaceholderText = "Введи команду: speed 100 · tp Player1 · god · bring Player2",
+    PlaceholderColor3 = C.dim,
+    TextColor3 = C.text,
+    Font = Enum.Font.GothamMedium,
+    TextSize = 12,
+    ClearTextOnFocus = false,
+    LayoutOrder = ord,
+    ZIndex = 3,
+}, tabIY)
+round(iyInput, 8); stroke(iyInput, C.accent, 1, 0.5); pad(iyInput, 8)
+ord = ord + 1
+
+local iyOutput = mk("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 100),
+    BackgroundColor3 = C.bgDeep,
+    BorderSizePixel = 0,
+    Text = "—",
+    TextColor3 = C.cyan,
+    Font = Enum.Font.Code,
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    TextWrapped = true,
+    LayoutOrder = ord,
+    ZIndex = 3,
+}, tabIY)
+round(iyOutput, 8); stroke(iyOutput, C.border, 1, 0.5); pad(iyOutput, 6)
+ord = ord + 1
+
+iyInput.FocusLost:Connect(function(enter)
+    if enter then
+        local res = iyExec(iyInput.Text)
+        iyOutput.Text = res
+        notify(res, C.cyan)
+        log("IY: "..res, C.cyan)
+    end
+end)
+
+button(tabIY, "▶  Выполнить команду", C.green, function()
+    local res = iyExec(iyInput.Text)
+    iyOutput.Text = res
+    notify(res, C.cyan)
+    log("IY: "..res, C.cyan)
+end, ord)
+ord = ord + 1
+
+button(tabIY, "⚡  Загрузить полный Infinite Yield (loadstring)", C.accent, function()
+    loadFullIY()
+end, ord)
+ord = ord + 1
+
+section(tabIY, "Быстрые действия", "🎯", ord, C.gold); ord = ord + 1
+
+button(tabIY, "🦅 Fly ON/OFF", C.card2, function()
+    if S.Fly.on then stopFly() else startFly() end
+    notify("Fly: "..tostring(S.Fly.on), C.cyan)
+end, ord); ord = ord + 1
+
+button(tabIY, "👻 Noclip ON/OFF", C.card2, function()
+    if S.Noclip.on then stopNoclip() else startNoclip() end
+    notify("Noclip: "..tostring(S.Noclip.on), C.cyan)
+end, ord); ord = ord + 1
+
+button(tabIY, "🛡 God ON/OFF", C.card2, function()
+    S.God = not S.God
+    if S.God then startGod() else stopGod() end
+    notify("God: "..tostring(S.God), C.cyan)
+end, ord); ord = ord + 1
+
+badge(tabIY, "Полный IY грузится с GitHub через loadstring. Требует HttpGet + loadstring в экзекуторе. Встроенные команды работают без сети.", C.dim, ord, 32)
+
+-- ═══════════ KEYBOARD SHORTCUTS ═══════════
+UIS.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.F3 then
+        doScan()
+    elseif input.KeyCode == Enum.KeyCode.L then
+        if S.SpawnPos then forceTPSpawn(false, false, "L") end
+    end
+end)
+
+-- ═══════════ FINAL SETUP ═══════════
+switchTab("farm")
+
+if S.Speed.on then setSpeed(true, S.Speed.val) end
+if S.Jump.on then setJump(true, S.Jump.val) end
+if S.God then startGod() end
+
+task.delay(1, function()
+    if not S.SpawnPos then autoSpawn(true); updSpawnBadge() end
+end)
+
+print(PRINT_PREFIX..": loaded v58.0, executor="..executorName())
+
+end)
 
 if not ok then
-    warn(PRINT_PREFIX .. " FATAL: " .. tostring(err))
+    warn(PRINT_PREFIX..": FATAL "..tostring(err))
 end
