@@ -587,7 +587,7 @@ local function stopFly()
     end
 end
 
--- ═══════════ NOCLIP / INVIS / FULLBRIGHT ═══════════
+-- ═══════════ NOCLIP / INVIS / FULLBRIGHT (non-destructive rollback) ═══════════
 local function startNoclip()
     S.Noclip.on = true
     untrack("noclip")
@@ -1016,7 +1016,7 @@ end))
 task.delay(1, function() if S.God then startGod() end end)
 if S.AFK then startAFK() end
 
--- ═══════════ SCAN ENGINE (single pass) ═══════════
+-- ═══════════ SCAN ENGINE (single pass, unique uid) ═══════════
 local function scanAllProgressive(onProgress)
     local t0 = tick()
     S.Items = {}
@@ -1269,7 +1269,7 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     return false, why
 end
 
--- ═══════════ AUTOFARM ═══════════
+-- ═══════════ AUTOFARM (fail-blacklist + rescan) ═══════════
 local function autoFarmLoop()
     while S.AutoFarm.on do
         local target = nil
@@ -1573,7 +1573,7 @@ refreshItemESP = function()
             distLbl.Text = fmtDist(item.dist)
             distLbl.TextColor3 = C.cyan
             distLbl.TextStrokeTransparency = 0
-                        distLbl.TextStrokeColor3 = Color3.fromRGB(0,0,0)
+            distLbl.TextStrokeColor3 = Color3.fromRGB(0,0,0)
             distLbl.Font = Enum.Font.GothamBold; distLbl.TextSize = 9
             distLbl.Parent = bg
 
@@ -2077,6 +2077,7 @@ local function log(msg, color)
     end
     print("["..PRINT_PREFIX.."] "..tostring(msg))
 end
+
 -- ═══════════ FARM TAB ═══════════
 local updItemList, updateStatusBadge, updSpawnBadge
 local rebuildLocationList, updateLocationTrigger
@@ -2441,7 +2442,7 @@ locationOverlay.MouseButton1Click:Connect(function()
     closeLocationDropdown()
 end)
 
--- ═══════════ ITEM LIST — full, no cap ═══════════
+-- ═══════════ ITEM LIST — full, no cap (uid keys, fixed row layout) ═══════════
 local ITEM_LIST_CAP = 100000
 local itemRows = {}
 
@@ -2703,4 +2704,765 @@ updItemList = function()
 
     itemListHost.CanvasSize = UDim2.new(0, 0, 0, shown * 47)
     itemListHost.CanvasPosition = Vector2.new(0, 0)
+end
+
+-- ═══════════ ADMIN TAB ═══════════
+ord = 1
+section(tabAdmin, "Персонаж", "🧍", ord, C.accent); ord = ord + 1
+
+toggle(tabAdmin, "Speed", S.Speed.on, function(on)
+    setSpeed(on, S.Speed.val)
+end, ord); ord = ord + 1
+slider(tabAdmin, "WalkSpeed", 16, 500, S.Speed.val, function(v)
+    S.Speed.val = math.floor(v)
+    if S.Speed.on then setSpeed(true, S.Speed.val) end
+    saveCfg()
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Jump", S.Jump.on, function(on)
+    setJump(on, S.Jump.val)
+end, ord); ord = ord + 1
+slider(tabAdmin, "JumpPower", 50, 1000, S.Jump.val, function(v)
+    S.Jump.val = math.floor(v)
+    if S.Jump.on then setJump(true, S.Jump.val) end
+    saveCfg()
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "God", S.God, function(on)
+    S.God = on
+    if on then startGod() else stopGod() end
+    saveCfg()
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "AntiRagdoll", S.AntiRagdoll.on, function(on)
+    if on then startAntiRagdoll() else stopAntiRagdoll() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "AntiVoid", S.AntiVoid.on, function(on)
+    if on then startAntiVoid() else stopAntiVoid() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "CharScale", S.CharScale.on, function(on)
+    if on then startCharScale() else stopCharScale() end
+end, ord); ord = ord + 1
+slider(tabAdmin, "CharScale размер", 0.5, 3, S.CharScale.val, function(v)
+    S.CharScale.val = v
+    if S.CharScale.on then applyCharScale() end
+end, ord, 2); ord = ord + 1
+
+section(tabAdmin, "Движение", "🏃", ord, C.cyan); ord = ord + 1
+
+toggle(tabAdmin, "Fly", S.Fly.on, function(on)
+    if on then startFly() else stopFly() end
+end, ord); ord = ord + 1
+slider(tabAdmin, "Fly Speed", 10, 500, S.Fly.speed, function(v)
+    S.Fly.speed = math.floor(v); saveCfg()
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Noclip", S.Noclip.on, function(on)
+    if on then startNoclip() else stopNoclip() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Freecam", S.Freecam.on, function(on)
+    if on then startFreecam() else stopFreecam() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "ClickTP", S.ClickTP.on, function(on)
+    if on then startClickTP() else stopClickTP() end
+end, ord); ord = ord + 1
+
+section(tabAdmin, "Визуал", "👁", ord, C.neon); ord = ord + 1
+
+toggle(tabAdmin, "ESP Players", S.ESPPlayers.on, function(on)
+    if on then startPlayerESP() else stopPlayerESP() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Item ESP (см. Фарм)", S.ItemESP.on, function(on)
+    if on then startItemESP() else stopItemESP() end
+    saveCfg()
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Fullbright", S.Fullbright.on, function(on)
+    if on then startFullbright() else stopFullbright() end
+end, ord); ord = ord + 1
+
+toggle(tabAdmin, "Invisible", S.Invisible.on, function(on)
+    if on then startInvisible() else stopInvisible() end
+end, ord); ord = ord + 1
+
+section(tabAdmin, "AFK / Прочее", "🌙", ord, C.gold); ord = ord + 1
+
+toggle(tabAdmin, "AFK (анти-кик)", S.AFK, function(on)
+    if on then startAFK() else stopAFK() end
+    saveCfg()
+end, ord); ord = ord + 1
+
+button(tabAdmin, "🎮 Показать игроков в консоли", C.accent2, function()
+    for _, p in ipairs(Players:GetPlayers()) do
+        print(p.Name.." ["..p.DisplayName.."] — "..(p.Character and "жив" or "мёртв"))
+    end
+    notify("Список в консоли (F9)", C.cyan)
+end, ord); ord = ord + 1
+
+-- ═══════════ AUTO TAB ═══════════
+ord = 1
+section(tabAuto, "Автофарм", "🤖", ord, C.green); ord = ord + 1
+
+toggle(tabAuto, "Включить автофарм", S.AutoFarm.on, function(on)
+    if on then startAutoFarm() else stopAutoFarm() end
+    saveCfg()
+end, ord); ord = ord + 1
+
+local modeLabel = mk("TextLabel", { Size = UDim2.new(1,0,0,14), BackgroundTransparency = 1,
+    Text = "Режим (что брать):", TextColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
+    TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = ord, ZIndex = 3 }, tabAuto)
+ord = ord + 1
+
+local modeRow = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundTransparency = 1,
+    LayoutOrder = ord, ZIndex = 3 }, tabAuto)
+ord = ord + 1
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, modeRow)
+
+local modeChips = {}
+local function mkModeChip(key, label, col)
+    local b = mk("TextButton", { Size = UDim2.new(0, 70, 1, 0), BackgroundColor3 = C.card2,
+        BorderSizePixel = 0, Text = label, TextColor3 = C.text2,
+        Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true, ZIndex = 4 }, modeRow)
+    round(b, 6); stroke(b, col, 1, 0.4)
+    b.MouseButton1Click:Connect(function()
+        S.AutoFarm.mode = key
+        for k, chip in pairs(modeChips) do
+            spcall(function()
+                if k == key then
+                    chip.BackgroundColor3 = col; chip.TextColor3 = Color3.new(1,1,1)
+                else
+                    chip.BackgroundColor3 = C.card2; chip.TextColor3 = C.text2
+                end
+            end)
+        end
+        saveCfg()
+    end)
+    modeChips[key] = b
+    if key == S.AutoFarm.mode then
+        b.BackgroundColor3 = col; b.TextColor3 = Color3.new(1,1,1)
+    end
+    return b
+end
+mkModeChip("all", "Всё", C.accent)
+mkModeChip("fruit", "🍎", C.gold)
+mkModeChip("egg", "🥚", C.gold)
+mkModeChip("prompt", "🔘", C.cyan)
+mkModeChip("click", "👆", C.neon)
+mkModeChip("tool", "🛠", C.green)
+mkModeChip("touch", "👋", C.orange)
+
+slider(tabAuto, "Задержка между кражами (сек)", 0.05, 2, S.AutoFarm.delay, function(v)
+    S.AutoFarm.delay = v; saveCfg()
+end, ord, 2); ord = ord + 1
+
+badge(tabAuto, "Автофарм берёт ближайшие не взятые объекты из S.Items. Провалы блокируются до перескана.", C.dim, ord, 30); ord = ord + 1
+button(tabAuto, "🔍 Сканировать перед стартом", C.accent, doScan, ord); ord = ord + 1
+
+-- ═══════════ HACK TAB ═══════════
+ord = 1
+section(tabHack, "HACK — скан Remote + Value", "💀", ord, C.red); ord = ord + 1
+
+local updHackList
+local hackStatus = badge(tabHack, "нажми Скан", C.dim, ord, 22); ord = ord + 1
+
+local hackValueInput = mk("TextBox", {
+    Size = UDim2.new(1, 0, 0, 30),
+    BackgroundColor3 = C.bgDeep,
+    BorderSizePixel = 0,
+    Text = "",
+    PlaceholderText = "значение для выстрела (0 / число / true / строка)",
+    PlaceholderColor3 = C.dim,
+    TextColor3 = C.text,
+    Font = Enum.Font.GothamMedium,
+    TextSize = 11,
+    ClearTextOnFocus = false,
+    LayoutOrder = ord,
+    ZIndex = 3,
+}, tabHack)
+round(hackValueInput, 8); stroke(hackValueInput, C.accent, 1, 0.5); pad(hackValueInput, 6)
+ord = ord + 1
+
+local function parseHackValue(txt)
+    if txt == "" or txt == nil then return 0 end
+    local num = tonumber(txt)
+    if num then return num end
+    if txt == "true" then return true end
+    if txt == "false" then return false end
+    return txt
+end
+
+local doHackScan
+doHackScan = function()
+    if S.Hack.scanning then notify("Хак-скан уже идёт", C.gold); return end
+    S.Hack.scanning = true
+    hackStatus.Text = "скан..."; hackStatus.TextColor3 = C.cyan
+    local t = task.spawn(function()
+        local found, scanned, elapsed = scanForHackables(function(n, src)
+            spcall(function()
+                hackStatus.Text = ("скан: %d объектов (%s)"):format(n, src)
+            end)
+        end)
+        S.Hack.items = found
+        S.Hack.scanCount = S.Hack.scanCount + 1
+        S.Hack.lastScanAt = tick()
+        S.Hack.scanning = false
+        S.Hack.thread = nil
+        spcall(function()
+            hackStatus.Text = ("%d целей · %d объектов · %.0fмс"):format(#found, scanned, elapsed * 1000)
+            hackStatus.TextColor3 = #found > 0 and C.green or C.gold
+        end)
+        if updHackList then spcall(updHackList) end
+        notify(("Хак-скан: %d целей за %.0fмс"):format(#found, elapsed * 1000),
+            #found > 0 and C.green or C.gold)
+        log(("хак-скан: %d целей, %d объектов, %.0fмс"):format(#found, scanned, elapsed * 1000), C.cyan)
+    end)
+    S.Hack.thread = t
+    _G.__KAISAR_V580._hackThread = t
+end
+
+button(tabHack, "💀  Сканировать Remote / Value", C.red, doHackScan, ord); ord = ord + 1
+
+local hackCatRow = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundTransparency = 1,
+    LayoutOrder = ord, ZIndex = 3 }, tabHack)
+ord = ord + 1
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, hackCatRow)
+
+local hackCatChips = {}
+local function mkHackCatChip(key, label, col)
+    local b = mk("TextButton", { Size = UDim2.new(0, 62, 1, 0), BackgroundColor3 = C.card2,
+        BorderSizePixel = 0, Text = label, TextColor3 = C.text2,
+        Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, Active = true, ZIndex = 4 }, hackCatRow)
+    round(b, 6); stroke(b, col, 1, 0.4)
+    b.MouseButton1Click:Connect(function()
+        S.Hack.filter = key
+        for k, chip in pairs(hackCatChips) do
+            spcall(function()
+                if k == key then
+                    chip.BackgroundColor3 = col; chip.TextColor3 = Color3.new(1,1,1)
+                else
+                    chip.BackgroundColor3 = C.card2; chip.TextColor3 = C.text2
+                end
+            end)
+        end
+        if updHackList then updHackList() end
+    end)
+    hackCatChips[key] = b
+    if key == S.Hack.filter then
+        b.BackgroundColor3 = col; b.TextColor3 = Color3.new(1,1,1)
+    end
+    return b
+end
+mkHackCatChip("all", "Все", C.accent)
+mkHackCatChip("coins", "💰", C.gold)
+mkHackCatChip("strength", "💪", C.red)
+mkHackCatChip("speed", "⚡", C.cyan)
+mkHackCatChip("health", "❤", C.green)
+mkHackCatChip("xp", "⭐", C.neon)
+mkHackCatChip("items", "🎁", Color3.fromRGB(168,85,247))
+mkHackCatChip("misc", "🔧", C.dim)
+
+local hackListHost = mk("ScrollingFrame", {
+    Size = UDim2.new(1, 0, 0, 380),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = C.red,
+    LayoutOrder = ord,
+    ZIndex = 2,
+}, tabHack)
+ord = ord + 1
+pcall(function() hackListHost.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
+mk("UIListLayout", {
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Padding = UDim.new(0, 3),
+}, hackListHost)
+
+local hackRows = {}
+updHackList = function()
+    for _, row in pairs(hackRows) do
+        pcall(function() row:Destroy() end)
+    end
+    hackRows = {}
+
+    local q = S.Hack.filter
+    local filtered = {}
+    for _, item in ipairs(S.Hack.items) do
+        if q == "all" or item.cat == q then table.insert(filtered, item) end
+    end
+
+    local shown = 0
+    for i, item in ipairs(filtered) do
+        local catInfo = HACK_CATEGORIES[item.cat] or HACK_CATEGORIES.misc
+        local isRemote = (item.type == "RemoteEvent" or item.type == "RemoteFunction")
+        local isValue = (item.type:sub(-5) == "Value")
+
+        local row = mk("Frame", {
+            Size = UDim2.new(1, -8, 0, 44),
+            BackgroundColor3 = C.card2,
+            BorderSizePixel = 0,
+            LayoutOrder = i,
+            ZIndex = 3,
+        }, hackListHost)
+        round(row, 6); stroke(row, catInfo.color, 1, 0.4)
+
+        mk("TextLabel", {
+            Size = UDim2.new(0, 22, 0, 22),
+            Position = UDim2.new(0, 6, 0, 11),
+            BackgroundTransparency = 1,
+            Text = catInfo.icon,
+            TextColor3 = catInfo.color,
+            Font = Enum.Font.GothamBlack,
+            TextSize = 14,
+            ZIndex = 4,
+        }, row)
+
+        mk("TextLabel", {
+            Size = UDim2.new(1, -180, 0, 16),
+            Position = UDim2.new(0, 32, 0, 4),
+            BackgroundTransparency = 1,
+            Text = item.name,
+            TextColor3 = C.text,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 4,
+        }, row)
+
+        mk("TextLabel", {
+            Size = UDim2.new(1, -180, 0, 14),
+            Position = UDim2.new(0, 32, 0, 20),
+            BackgroundTransparency = 1,
+            Text = item.type.." · "..item.source,
+            TextColor3 = C.text2,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 4,
+        }, row)
+
+        mk("TextLabel", {
+            Size = UDim2.new(0, 70, 0, 16),
+            Position = UDim2.new(1, -180, 0, 4),
+            BackgroundTransparency = 1,
+            Text = catInfo.label,
+            TextColor3 = catInfo.color,
+            Font = Enum.Font.GothamBold,
+            TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            ZIndex = 4,
+        }, row)
+
+        local btnHost = mk("Frame", {
+            Size = UDim2.new(0, 138, 0, 32),
+            Position = UDim2.new(1, -142, 0, 6),
+            BackgroundTransparency = 1,
+            ZIndex = 4,
+        }, row)
+        mk("UIListLayout", {
+            FillDirection = Enum.FillDirection.Horizontal,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 3),
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+        }, btnHost)
+
+        if isRemote then
+            local fireBtn = mk("TextButton", {
+                Size = UDim2.new(0, 58, 0, 28),
+                BackgroundColor3 = C.red,
+                BackgroundTransparency = 0.55,
+                BorderSizePixel = 0,
+                Text = item.type == "RemoteEvent" and "🔥 Fire" or "🔥 Invoke",
+                TextColor3 = Color3.new(1, 1, 1),
+                Font = Enum.Font.GothamBlack,
+                TextSize = 9,
+                AutoButtonColor = false,
+                Active = true,
+                ZIndex = 5,
+            }, btnHost)
+            round(fireBtn, 5); stroke(fireBtn, C.red, 1, 0.3)
+            fireBtn.MouseButton1Click:Connect(function()
+                local v = parseHackValue(hackValueInput.Text)
+                local okF, res = fireHackItem(item, v)
+                if okF then
+                    sound(SFX.ok)
+                    notify(item.name..": "..tostring(res), C.green)
+                else
+                    sound(SFX.fail)
+                    notify(item.name..": "..tostring(res), C.red)
+                end
+            end)
+
+            local copyBtn = mk("TextButton", {
+                Size = UDim2.new(0, 50, 0, 28),
+                BackgroundColor3 = C.card,
+                BackgroundTransparency = 0.3,
+                BorderSizePixel = 0,
+                Text = "📋",
+                TextColor3 = C.cyan,
+                Font = Enum.Font.GothamBlack,
+                TextSize = 12,
+                AutoButtonColor = false,
+                Active = true,
+                ZIndex = 5,
+            }, btnHost)
+            round(copyBtn, 5); stroke(copyBtn, C.cyan, 1, 0.4)
+            copyBtn.MouseButton1Click:Connect(function()
+                if setclipboard then
+                    pcall(function() setclipboard(item.path) end)
+                    notify("Путь скопирован: "..item.name, C.cyan)
+                else
+                    notify("setclipboard недоступен", C.gold)
+                end
+                print(item.path)
+            end)
+        elseif isValue then
+            local writeBtn = mk("TextButton", {
+                Size = UDim2.new(0, 66, 0, 28),
+                BackgroundColor3 = C.green,
+                BackgroundTransparency = 0.55,
+                BorderSizePixel = 0,
+                Text = "✏ Write",
+                TextColor3 = Color3.new(1, 1, 1),
+                Font = Enum.Font.GothamBlack,
+                TextSize = 9,
+                AutoButtonColor = false,
+                Active = true,
+                ZIndex = 5,
+            }, btnHost)
+            round(writeBtn, 5); stroke(writeBtn, C.green, 1, 0.3)
+            writeBtn.MouseButton1Click:Connect(function()
+                local v = parseHackValue(hackValueInput.Text)
+                local okW, res = localWriteHack(item, v)
+                if okW then
+                    sound(SFX.ok)
+                    notify(item.name..": "..tostring(res), C.green)
+                else
+                    sound(SFX.fail)
+                    notify(item.name..": "..tostring(res), C.red)
+                end
+            end)
+
+            local curVal = mk("TextLabel", {
+                Size = UDim2.new(0, 68, 0, 28),
+                BackgroundColor3 = C.bgDeep,
+                BorderSizePixel = 0,
+                Text = tostring(item.obj.Value),
+                TextColor3 = C.cyan,
+                Font = Enum.Font.Code,
+                TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Center,
+                ZIndex = 5,
+            }, btnHost)
+            round(curVal, 5); stroke(curVal, C.border, 1, 0.4)
+        end
+
+        hackRows[i] = row
+        shown = shown + 1
+        if i % 40 == 0 then task.wait() end
+    end
+
+    hackListHost.CanvasSize = UDim2.new(0, 0, 0, shown * 47)
+    hackListHost.CanvasPosition = Vector2.new(0, 0)
+end
+
+badge(tabHack, "Fire/Invoke отправляет значение на сервер. Write — локальная запись в Value-объект. Сервер может игнорировать.", C.dim, ord, 28); ord = ord + 1
+
+-- ═══════════ IY TAB ═══════════
+local IY_HANDLERS = {}
+
+IY_HANDLERS.speed = function(args)
+    local n = tonumber(args[1]) or 16
+    local hum = getHum()
+    if hum then hum.WalkSpeed = n end
+    S.Speed.val = n; S.Speed.on = true; setSpeed(true, n)
+    return "speed = "..n
+end
+IY_HANDLERS.jumppower = function(args)
+    local n = tonumber(args[1]) or 50
+    local hum = getHum()
+    if hum then hum.UseJumpPower = true; hum.JumpPower = n end
+    S.Jump.val = n; S.Jump.on = true; setJump(true, n)
+    return "jumppower = "..n
+end
+IY_HANDLERS.god = function()
+    S.God = not S.God
+    if S.God then startGod() else stopGod() end
+    return "god = "..tostring(S.God)
+end
+IY_HANDLERS.fly = function()
+    if S.Fly.on then stopFly() else startFly() end
+    return "fly = "..tostring(S.Fly.on)
+end
+IY_HANDLERS.noclip = function()
+    if S.Noclip.on then stopNoclip() else startNoclip() end
+    return "noclip = "..tostring(S.Noclip.on)
+end
+IY_HANDLERS.tp = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr or not plr.Character then return "не найден" end
+    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return "нет HRP" end
+    tpTo(hrp.Position + Vector3.new(0, 3, 0))
+    return "tp → "..target
+end
+IY_HANDLERS.bring = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr or not plr.Character then return "не найден" end
+    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return "нет HRP" end
+    local myRoot = getRoot()
+    if not myRoot then return "нет персонажа" end
+    spcall(function()
+        hrp.CFrame = myRoot.CFrame * CFrame.new(0, 0, -5)
+    end)
+    return "bring → "..target
+end
+IY_HANDLERS.kill = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr or not plr.Character then return "не найден" end
+    local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+    if hum then spcall(function() hum.Health = 0 end) end
+    return "kill → "..target
+end
+IY_HANDLERS.freeze = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr or not plr.Character then return "не найден" end
+    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return "нет HRP" end
+    spcall(function()
+        local anchor = Instance.new("Part")
+        anchor.Size = Vector3.new(1, 1, 1)
+        anchor.Anchored = true
+        anchor.Transparency = 1
+        anchor.CanCollide = false
+        anchor.CFrame = hrp.CFrame
+        anchor.Parent = WS
+        local weld = Instance.new("WeldConstraint")
+        weld.Part0 = anchor
+        weld.Part1 = hrp
+        weld.Parent = anchor
+    end)
+    return "freeze → "..target
+end
+IY_HANDLERS.refresh = function()
+    if LP.Character then spcall(function() LP.Character:Destroy() end) end
+    task.wait(0.5)
+    return "refresh"
+end
+IY_HANDLERS.rejoin = function()
+    spcall(function()
+        game:GetService("TeleportService"):Teleport(game.PlaceId, LP)
+    end)
+    return "rejoin"
+end
+IY_HANDLERS.playerlist = function()
+    local list = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        table.insert(list, p.Name.." ["..p.DisplayName.."]")
+    end
+    return #list > 0 and table.concat(list, ", ") or "пусто"
+end
+IY_HANDLERS.spectate = function(args)
+    local target = args[1]
+    if not target then return "нужен ник" end
+    local plr = Players:FindFirstChild(target)
+    if not plr then return "не найден" end
+    if startSpectate(plr) then return "spectate → "..target end
+    return "не удалось"
+end
+IY_HANDLERS.unspectate = function()
+    stopSpectate()
+    return "unspectate"
+end
+IY_HANDLERS.savepos = function()
+    local r = getRoot()
+    if not r then return "нет персонажа" end
+    S.SpawnPos = r.Position; saveCfg(); updSpawnBadge()
+    return "позиция сохранена как спавн"
+end
+IY_HANDLERS.gotopos = function()
+    if not S.SpawnPos then return "спавн не задан" end
+    forceTPSpawn(false, false, "iy")
+    return "на спавне"
+end
+IY_HANDLERS.scan = function()
+    doScan()
+    return "скан запущен"
+end
+IY_HANDLERS.hackscan = function()
+    doHackScan()
+    return "хак-скан запущен"
+end
+IY_HANDLERS.autofarm = function(args)
+    local on = args[1]
+    if on == "on" then startAutoFarm(); return "autofarm = on" end
+    if on == "off" then stopAutoFarm(); return "autofarm = off" end
+    S.AutoFarm.on = not S.AutoFarm.on
+    if S.AutoFarm.on then startAutoFarm() else stopAutoFarm() end
+    return "autofarm = "..tostring(S.AutoFarm.on)
+end
+
+local IY_HELP = "speed, jumppower, god, fly, noclip, tp, bring, kill, freeze, refresh, rejoin, playerlist, spectate, unspectate, savepos, gotopos, scan, hackscan, autofarm"
+
+local function iyExec(cmdLine)
+    if type(cmdLine) ~= "string" then return "пусто" end
+    local parts = {}
+    for w in string.gmatch(cmdLine, "%S+") do table.insert(parts, w) end
+    if #parts == 0 then return "пусто" end
+    local cmd = string.lower(parts[1])
+    if cmd:sub(1, 1) == ";" then cmd = cmd:sub(2) end
+    local args = {}
+    for i = 2, #parts do args[#args + 1] = parts[i] end
+    local handler = IY_HANDLERS[cmd]
+    if not handler then
+        return "неизвестно: "..cmd.." · доступно: "..IY_HELP
+    end
+    local ok2, res = pcall(handler, args)
+    if not ok2 then return "ошибка: "..tostring(res) end
+    return tostring(res)
+end
+
+local function loadFullIY()
+    if not API.HttpGet or not API.loadstring then
+        notify("HttpGet/loadstring недоступны в экзекуторе", C.red)
+        return
+    end
+    local ok2, err2 = pcall(function()
+        loadstring(game:HttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source"))()
+    end)
+    if ok2 then
+        notify("Полный Infinite Yield загружен", C.green)
+        log("IY: полный загружен", C.green)
+    else
+        notify("IY ошибка: "..tostring(err2), C.red)
+        log("IY: ошибка "..tostring(err2), C.red)
+    end
+end
+
+ord = 1
+section(tabIY, "Infinite Yield — встроенные команды", "⚡", ord, C.accent); ord = ord + 1
+
+badge(tabIY, IY_HELP, C.dim, ord, 36); ord = ord + 1
+
+local iyInput = mk("TextBox", {
+    Size = UDim2.new(1, 0, 0, 36),
+    BackgroundColor3 = C.bgDeep,
+    BorderSizePixel = 0,
+    Text = "",
+    PlaceholderText = "Введи команду: speed 100 · tp Player1 · god · bring Player2",
+    PlaceholderColor3 = C.dim,
+    TextColor3 = C.text,
+    Font = Enum.Font.GothamMedium,
+    TextSize = 12,
+    ClearTextOnFocus = false,
+    LayoutOrder = ord,
+    ZIndex = 3,
+}, tabIY)
+round(iyInput, 8); stroke(iyInput, C.accent, 1, 0.5); pad(iyInput, 8)
+ord = ord + 1
+
+local iyOutput = mk("TextLabel", {
+    Size = UDim2.new(1, 0, 0, 100),
+    BackgroundColor3 = C.bgDeep,
+    BorderSizePixel = 0,
+    Text = "—",
+    TextColor3 = C.cyan,
+    Font = Enum.Font.Code,
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    TextWrapped = true,
+    LayoutOrder = ord,
+    ZIndex = 3,
+}, tabIY)
+round(iyOutput, 8); stroke(iyOutput, C.border, 1, 0.5); pad(iyOutput, 6)
+ord = ord + 1
+
+iyInput.FocusLost:Connect(function(enter)
+    if enter then
+        local res = iyExec(iyInput.Text)
+        iyOutput.Text = res
+        notify(res, C.cyan)
+        log("IY: "..res, C.cyan)
+    end
+end)
+
+button(tabIY, "▶  Выполнить команду", C.green, function()
+    local res = iyExec(iyInput.Text)
+    iyOutput.Text = res
+    notify(res, C.cyan)
+    log("IY: "..res, C.cyan)
+end, ord)
+ord = ord + 1
+
+button(tabIY, "⚡  Загрузить полный Infinite Yield (loadstring)", C.accent, function()
+    loadFullIY()
+end, ord)
+ord = ord + 1
+
+section(tabIY, "Быстрые действия", "🎯", ord, C.gold); ord = ord + 1
+
+button(tabIY, "🦅 Fly ON/OFF", C.card2, function()
+    if S.Fly.on then stopFly() else startFly() end
+    notify("Fly: "..tostring(S.Fly.on), C.cyan)
+end, ord); ord = ord + 1
+
+button(tabIY, "👻 Noclip ON/OFF", C.card2, function()
+    if S.Noclip.on then stopNoclip() else startNoclip() end
+    notify("Noclip: "..tostring(S.Noclip.on), C.cyan)
+end, ord); ord = ord + 1
+
+button(tabIY, "🛡 God ON/OFF", C.card2, function()
+    S.God = not S.God
+    if S.God then startGod() else stopGod() end
+    notify("God: "..tostring(S.God), C.cyan)
+end, ord); ord = ord + 1
+
+badge(tabIY, "Полный IY грузится с GitHub через loadstring. Требует HttpGet + loadstring в экзекуторе. Встроенные команды работают без сети.", C.dim, ord, 32)
+
+-- ═══════════ KEYBOARD SHORTCUTS ═══════════
+track("hotkeys", UIS.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.F3 then
+        doScan()
+    elseif input.KeyCode == Enum.KeyCode.L then
+        if S.SpawnPos then forceTPSpawn(false, false, "L") end
+    end
+end))
+
+-- ═══════════ FINAL SETUP ═══════════
+switchTab("farm")
+
+if S.Speed.on then setSpeed(true, S.Speed.val) end
+if S.Jump.on then setJump(true, S.Jump.val) end
+if S.God then startGod() end
+
+task.delay(1, function()
+    if not S.SpawnPos then autoSpawn(true); updSpawnBadge() end
+end)
+
+print(PRINT_PREFIX..": loaded v58.0, executor="..executorName())
+
+end)
+
+if not ok then
+    warn(PRINT_PREFIX..": FATAL "..tostring(err))
 end
