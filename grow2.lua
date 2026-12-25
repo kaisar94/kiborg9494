@@ -1,4 +1,4 @@
--- Lua / Luau, Roblox, Solara executor, auto-buy with hook diagnostics
+-- Lua / Luau, Roblox, Solara executor, auto-buy (fast hook + close button)
 
 local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
@@ -30,6 +30,7 @@ end)
 local state = {
     armed = false,
     looping = false,
+    playing = false,
     antiAfk = false,
     logAll = false,
     captured = {},
@@ -39,6 +40,7 @@ local state = {
     oldNamecall = nil,
     aliveLabel = nil,
     statusLabel = nil,
+    lastSeen = "",
 }
 
 local noiseWords = {
@@ -80,7 +82,7 @@ Stroke.Thickness = 1.5
 Stroke.Parent = Main
 
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -24, 0, 26)
+Title.Size = UDim2.new(1, -70, 0, 26)
 Title.Position = UDim2.new(0, 12, 0, 8)
 Title.BackgroundTransparency = 1
 Title.Text = "KAISAR  •  AUTO-BUY"
@@ -89,6 +91,18 @@ Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.Font = Enum.Font.GothamBold
 Title.TextSize = 14
 Title.Parent = Main
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 26, 0, 26)
+CloseBtn.Position = UDim2.new(1, -34, 0, 8)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(60, 30, 30)
+CloseBtn.Text = "✕"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 200, 200)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 14
+CloseBtn.BorderSizePixel = 0
+CloseBtn.Parent = Main
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
 
 local Status = Instance.new("TextLabel")
 Status.Size = UDim2.new(1, -24, 0, 18)
@@ -114,7 +128,7 @@ Alive.TextSize = 10
 Alive.Parent = Main
 state.aliveLabel = Alive
 
-local function makeButton(text, pos, size, color, parent)
+local function makeButton(text, pos, size, color)
     local b = Instance.new("TextButton")
     b.Size = size
     b.Position = pos
@@ -124,18 +138,18 @@ local function makeButton(text, pos, size, color, parent)
     b.Font = Enum.Font.GothamBold
     b.TextSize = 12
     b.BorderSizePixel = 0
-    b.Parent = parent
+    b.Parent = Main
     Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
     return b
 end
 
-local ArmBtn      = makeButton("●  ЗАХВАТ",      UDim2.new(0, 12,  0, 78),  UDim2.new(0, 184, 0, 36), Color3.fromRGB(200, 50, 50), Main)
-local DisarmBtn   = makeButton("■  СТОП",        UDim2.new(0, 204, 0, 78),  UDim2.new(0, 184, 0, 36), Color3.fromRGB(60, 60, 75), Main)
-local PlayOnceBtn = makeButton("▶  ОДИН РАЗ",    UDim2.new(0, 12,  0, 122), UDim2.new(0, 184, 0, 36), Color3.fromRGB(50, 120, 200), Main)
-local LoopBtn     = makeButton("⟳  ЦИКЛ: ВЫКЛ",  UDim2.new(0, 204, 0, 122), UDim2.new(0, 184, 0, 36), Color3.fromRGB(40, 40, 50), Main)
-local ClearBtn    = makeButton("✕  ОЧИСТИТЬ",    UDim2.new(0, 12,  0, 166), UDim2.new(0, 90,  0, 30), Color3.fromRGB(80, 50, 50), Main)
-local LogAllBtn   = makeButton("LOG ALL: ВЫКЛ",  UDim2.new(0, 108, 0, 166), UDim2.new(0, 90,  0, 30), Color3.fromRGB(40, 40, 50), Main)
-local AntiAfkBtn  = makeButton("АНТИ-АФК: ВЫКЛ", UDim2.new(0, 204, 0, 166), UDim2.new(0, 184, 0, 30), Color3.fromRGB(40, 40, 50), Main)
+local ArmBtn      = makeButton("●  ЗАХВАТ",      UDim2.new(0, 12,  0, 78),  UDim2.new(0, 184, 0, 36), Color3.fromRGB(200, 50, 50))
+local DisarmBtn   = makeButton("■  СТОП",        UDim2.new(0, 204, 0, 78),  UDim2.new(0, 184, 0, 36), Color3.fromRGB(60, 60, 75))
+local PlayOnceBtn = makeButton("▶  ОДИН РАЗ",    UDim2.new(0, 12,  0, 122), UDim2.new(0, 184, 0, 36), Color3.fromRGB(50, 120, 200))
+local LoopBtn     = makeButton("⟳  ЦИКЛ: ВЫКЛ",  UDim2.new(0, 204, 0, 122), UDim2.new(0, 184, 0, 36), Color3.fromRGB(40, 40, 50))
+local ClearBtn    = makeButton("✕  ОЧИСТИТЬ",    UDim2.new(0, 12,  0, 166), UDim2.new(0, 90,  0, 30), Color3.fromRGB(80, 50, 50))
+local LogAllBtn   = makeButton("LOG ALL: ВЫКЛ",  UDim2.new(0, 108, 0, 166), UDim2.new(0, 90,  0, 30), Color3.fromRGB(40, 40, 50))
+local AntiAfkBtn  = makeButton("АНТИ-АФК: ВЫКЛ", UDim2.new(0, 204, 0, 166), UDim2.new(0, 184, 0, 30), Color3.fromRGB(40, 40, 50))
 
 local DelayLabel = Instance.new("TextLabel")
 DelayLabel.Size = UDim2.new(0, 90, 0, 18)
@@ -177,13 +191,16 @@ ListLayout.Padding = UDim.new(0, 4)
 ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 ListLayout.Parent = ListFrame
 
+-- ============================================================================
+-- 4. УТИЛИТЫ
+-- ============================================================================
 local function setStatus(text, color)
     Status.Text = text
     Status.TextColor3 = color or Color3.fromRGB(120, 200, 120)
 end
 
-local function summarize(args, n)
-    n = n or args.n
+local function summarize(args)
+    local n = args.n
     local parts = {}
     for i = 1, math.min(n, 4) do
         local v = args[i]
@@ -204,127 +221,124 @@ local function summarize(args, n)
     return table.concat(parts, ", ")
 end
 
-local function rebuildList()
-    for _, c in ipairs(ListFrame:GetChildren()) do
-        if c:IsA("Frame") then c:Destroy() end
-    end
+local function makeRow(cap, index)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -8, 0, 34)
+    row.BackgroundColor3 = cap.enabled and Color3.fromRGB(38, 38, 48) or Color3.fromRGB(24, 24, 30)
+    row.BorderSizePixel = 0
+    row.LayoutOrder = index
+    row.Parent = ListFrame
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
 
-    for i, cap in ipairs(state.captured) do
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, -8, 0, 34)
-        row.BackgroundColor3 = cap.enabled and Color3.fromRGB(38, 38, 48) or Color3.fromRGB(24, 24, 30)
-        row.BorderSizePixel = 0
-        row.LayoutOrder = i
-        row.Parent = ListFrame
-        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+    local cb = Instance.new("TextButton")
+    cb.Size = UDim2.new(0, 26, 0, 26)
+    cb.Position = UDim2.new(0, 4, 0.5, -13)
+    cb.BackgroundColor3 = cap.enabled and Color3.fromRGB(60, 180, 80) or Color3.fromRGB(60, 60, 70)
+    cb.Text = cap.enabled and "✓" or ""
+    cb.TextColor3 = Color3.fromRGB(255, 255, 255)
+    cb.Font = Enum.Font.GothamBold
+    cb.TextSize = 14
+    cb.BorderSizePixel = 0
+    cb.Parent = row
+    Instance.new("UICorner", cb).CornerRadius = UDim.new(0, 6)
 
-        local cb = Instance.new("TextButton")
-        cb.Size = UDim2.new(0, 26, 0, 26)
-        cb.Position = UDim2.new(0, 4, 0.5, -13)
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Size = UDim2.new(1, -90, 0, 16)
+    nameLabel.Position = UDim2.new(0, 36, 0, 2)
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.Text = cap.name .. "  [" .. cap.method .. "]"
+    nameLabel.TextColor3 = Color3.fromRGB(230, 230, 240)
+    nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+    nameLabel.Font = Enum.Font.GothamBold
+    nameLabel.TextSize = 11
+    nameLabel.Parent = row
+
+    local argsLabel = Instance.new("TextLabel")
+    argsLabel.Size = UDim2.new(1, -90, 0, 14)
+    argsLabel.Position = UDim2.new(0, 36, 0, 18)
+    argsLabel.BackgroundTransparency = 1
+    argsLabel.Text = summarize(cap.args)
+    argsLabel.TextColor3 = Color3.fromRGB(140, 140, 160)
+    argsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    argsLabel.Font = Enum.Font.Gotham
+    argsLabel.TextSize = 10
+    argsLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    argsLabel.Parent = row
+
+    local fireBtn = Instance.new("TextButton")
+    fireBtn.Size = UDim2.new(0, 42, 0, 22)
+    fireBtn.Position = UDim2.new(1, -46, 0.5, -11)
+    fireBtn.BackgroundColor3 = Color3.fromRGB(50, 120, 200)
+    fireBtn.Text = "FIRE"
+    fireBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    fireBtn.Font = Enum.Font.GothamBold
+    fireBtn.TextSize = 10
+    fireBtn.BorderSizePixel = 0
+    fireBtn.Parent = row
+    Instance.new("UICorner", fireBtn).CornerRadius = UDim.new(0, 6)
+
+    cb.MouseButton1Click:Connect(function()
+        cap.enabled = not cap.enabled
         cb.BackgroundColor3 = cap.enabled and Color3.fromRGB(60, 180, 80) or Color3.fromRGB(60, 60, 70)
         cb.Text = cap.enabled and "✓" or ""
-        cb.TextColor3 = Color3.fromRGB(255, 255, 255)
-        cb.Font = Enum.Font.GothamBold
-        cb.TextSize = 14
-        cb.BorderSizePixel = 0
-        cb.Parent = row
-        Instance.new("UICorner", cb).CornerRadius = UDim.new(0, 6)
+        row.BackgroundColor3 = cap.enabled and Color3.fromRGB(38, 38, 48) or Color3.fromRGB(24, 24, 30)
+    end)
 
-        cb.MouseButton1Click:Connect(function()
-            cap.enabled = not cap.enabled
-            rebuildList()
+    fireBtn.MouseButton1Click:Connect(function()
+        pcall(function()
+            if cap.method == "FireServer" then
+                cap.remote:FireServer(table.unpack(cap.args, 1, cap.args.n))
+            else
+                cap.remote:InvokeServer(table.unpack(cap.args, 1, cap.args.n))
+            end
         end)
+    end)
+end
 
-        local nameLabel = Instance.new("TextLabel")
-        nameLabel.Size = UDim2.new(1, -90, 0, 16)
-        nameLabel.Position = UDim2.new(0, 36, 0, 2)
-        nameLabel.BackgroundTransparency = 1
-        nameLabel.Text = cap.name .. "  [" .. cap.method .. "]"
-        nameLabel.TextColor3 = Color3.fromRGB(230, 230, 240)
-        nameLabel.TextXAlignment = Enum.TextXAlignment.Left
-        nameLabel.Font = Enum.Font.GothamBold
-        nameLabel.TextSize = 11
-        nameLabel.Parent = row
-
-        local argsLabel = Instance.new("TextLabel")
-        argsLabel.Size = UDim2.new(1, -90, 0, 14)
-        argsLabel.Position = UDim2.new(0, 36, 0, 18)
-        argsLabel.BackgroundTransparency = 1
-        argsLabel.Text = summarize(cap.args)
-        argsLabel.TextColor3 = Color3.fromRGB(140, 140, 160)
-        argsLabel.TextXAlignment = Enum.TextXAlignment.Left
-        argsLabel.Font = Enum.Font.Gotham
-        argsLabel.TextSize = 10
-        argsLabel.TextTruncate = Enum.TextTruncate.AtEnd
-        argsLabel.Parent = row
-
-        local fireBtn = Instance.new("TextButton")
-        fireBtn.Size = UDim2.new(0, 42, 0, 22)
-        fireBtn.Position = UDim2.new(1, -46, 0.5, -11)
-        fireBtn.BackgroundColor3 = Color3.fromRGB(50, 120, 200)
-        fireBtn.Text = "FIRE"
-        fireBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-        fireBtn.Font = Enum.Font.GothamBold
-        fireBtn.TextSize = 10
-        fireBtn.BorderSizePixel = 0
-        fireBtn.Parent = row
-        Instance.new("UICorner", fireBtn).CornerRadius = UDim.new(0, 6)
-
-        fireBtn.MouseButton1Click:Connect(function()
-            pcall(function()
-                if cap.method == "FireServer" then
-                    cap.remote:FireServer(table.unpack(cap.args, 1, cap.args.n))
-                else
-                    cap.remote:InvokeServer(table.unpack(cap.args, 1, cap.args.n))
-                end
-            end)
-        end)
+local function clearList()
+    for _, c in ipairs(ListFrame:GetChildren()) do
+        if c:IsA("Frame") then c:Destroy() end
     end
 end
 
 -- ============================================================================
--- 4. ЗАХВАТ (ОБЩАЯ ЛОГИКА)
+-- 5. ЗАХВАТ
 -- ============================================================================
 local function doCapture(self, method, ...)
+    if state.playing then return end  -- не ловим свои же вызовы при воспроизведении
+
     local name = "?"
-    local path = "?"
     pcall(function()
-        if typeof(self) == "Instance" then
-            name = self.Name
-            path = self:GetFullName()
-        end
+        if typeof(self) == "Instance" then name = self.Name end
     end)
 
-    state.lastNamecall = method .. ":" .. name
-    if state.aliveLabel then
-        state.aliveLabel.Text = "HOOK: " .. state.lastNamecall
-        state.aliveLabel.TextColor3 = Color3.fromRGB(100, 220, 100)
-    end
-
-    if not state.armed then return end
-    if method ~= "FireServer" and method ~= "InvokeServer" then return end
     if not state.logAll and isNoise(name) then return end
 
     local args = table.pack(...)
-    table.insert(state.captured, {
+    local cap = {
         remote = self,
         method = method,
         args = args,
         name = name,
-        path = path,
         enabled = true,
-    })
-    pcall(rebuildList)
-    pcall(setStatus, string.format("ЗАХВАЧЕНО: %d", #state.captured), Color3.fromRGB(255, 180, 80))
+    }
+    state.captured[#state.captured + 1] = cap
+    makeRow(cap, #state.captured)
+
+    if state.aliveLabel then
+        state.aliveLabel.Text = "HOOK: " .. method .. ":" .. name
+        state.aliveLabel.TextColor3 = Color3.fromRGB(100, 220, 100)
+    end
+    setStatus(string.format("ЗАХВАЧЕНО: %d", #state.captured), Color3.fromRGB(255, 180, 80))
 end
 
 -- ============================================================================
--- 5. УСТАНОВКА ХУКА
+-- 6. ХУК (БЫСТРЫЙ ПУТЬ)
 -- ============================================================================
 local function installHook()
     if state.hookInitialized then return end
 
-    local ok, err = pcall(function()
+    local ok = pcall(function()
         local mt = getrawmetatable(game)
         if not mt then error("getrawmetatable nil") end
         local old = mt.__namecall
@@ -333,7 +347,23 @@ local function installHook()
         setreadonly(mt, false)
         mt.__namecall = function(self, ...)
             local method = getnamecallmethod()
-            pcall(doCapture, self, method, ...)
+            -- БЫСТРЫЙ ПУТЬ: 99.9% вызовов сразу уходят дальше
+            if method == "FireServer" or method == "InvokeServer" then
+                if state.armed and not state.playing then
+                    pcall(doCapture, self, method, ...)
+                elseif state.aliveLabel then
+                    -- редкий диагностический апдейт: только когда имя новое
+                    local ok2, name = pcall(function()
+                        if typeof(self) == "Instance" then return self.Name end
+                        return "?"
+                    end)
+                    if ok2 and name and name ~= state.lastSeen then
+                        state.lastSeen = name
+                        state.aliveLabel.Text = "HOOK: " .. method .. ":" .. name
+                        state.aliveLabel.TextColor3 = Color3.fromRGB(100, 220, 100)
+                    end
+                end
+            end
             return old(self, ...)
         end
         setreadonly(mt, true)
@@ -345,38 +375,62 @@ local function installHook()
             local old
             old = hookmetamethod(game, "__namecall", function(self, ...)
                 local method = getnamecallmethod()
-                pcall(doCapture, self, method, ...)
+                if method == "FireServer" or method == "InvokeServer" then
+                    if state.armed and not state.playing then
+                        pcall(doCapture, self, method, ...)
+                    end
+                end
                 return old(self, ...)
             end)
             state.oldNamecall = old
             state.hookInitialized = true
         end)
         if not ok2 then
-            pcall(setStatus, "ХУК НЕ ВСТАЛ: " .. tostring(err2 or err), Color3.fromRGB(255, 80, 80))
+            setStatus("ХУК НЕ ВСТАЛ: " .. tostring(err2), Color3.fromRGB(255, 80, 80))
             return
         end
     end
 
-    pcall(setStatus, "ХУК УСТАНОВЛЕН — ЖМИ ЗАХВАТ", Color3.fromRGB(120, 200, 120))
+    setStatus("ХУК УСТАНОВЛЕН", Color3.fromRGB(120, 200, 120))
+end
+
+local function uninstallHook()
+    if not state.hookInitialized then return end
+    pcall(function()
+        local mt = getrawmetatable(game)
+        if mt and state.oldNamecall then
+            setreadonly(mt, false)
+            mt.__namecall = state.oldNamecall
+            setreadonly(mt, true)
+        end
+    end)
+    state.hookInitialized = false
+    state.oldNamecall = nil
 end
 
 -- ============================================================================
--- 6. ВОСПРОИЗВЕДЕНИЕ
+-- 7. ВОСПРОИЗВЕДЕНИЕ
 -- ============================================================================
 local function fireAll()
     local delay = tonumber(DelayBox.Text) or 0.5
-    for _, cap in ipairs(state.captured) do
-        if cap.enabled then
-            pcall(function()
-                if cap.method == "FireServer" then
-                    cap.remote:FireServer(table.unpack(cap.args, 1, cap.args.n))
-                else
-                    cap.remote:InvokeServer(table.unpack(cap.args, 1, cap.args.n))
-                end
-            end)
-            task.wait(delay)
+    state.playing = true
+    local ok = pcall(function()
+        for _, cap in ipairs(state.captured) do
+            if not state.playing then break end
+            if cap.enabled then
+                pcall(function()
+                    if cap.method == "FireServer" then
+                        cap.remote:FireServer(table.unpack(cap.args, 1, cap.args.n))
+                    else
+                        cap.remote:InvokeServer(table.unpack(cap.args, 1, cap.args.n))
+                    end
+                end)
+                task.wait(delay)
+            end
         end
-    end
+    end)
+    state.playing = false
+    return ok
 end
 
 local function startLoop()
@@ -405,11 +459,10 @@ local function stopLoop()
         pcall(function() task.cancel(state.loopThread) end)
         state.loopThread = nil
     end
-    setStatus("ОСТАНОВЛЕНО", Color3.fromRGB(200, 180, 80))
 end
 
 -- ============================================================================
--- 7. АНТИ-АФК
+-- 8. АНТИ-АФК
 -- ============================================================================
 local function enableAntiAfk()
     if state.antiAfkConn then return end
@@ -450,7 +503,17 @@ local function disableAntiAfk()
 end
 
 -- ============================================================================
--- 8. КНОПКИ
+-- 9. SHUTDOWN
+-- ============================================================================
+local function shutdown()
+    if state.looping then stopLoop() end
+    if state.antiAfk then disableAntiAfk() end
+    uninstallHook()
+    ScreenGui:Destroy()
+end
+
+-- ============================================================================
+-- 10. КНОПКИ
 -- ============================================================================
 ArmBtn.MouseButton1Click:Connect(function()
     installHook()
@@ -462,8 +525,16 @@ end)
 DisarmBtn.MouseButton1Click:Connect(function()
     state.armed = false
     ArmBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
-    rebuildList()
-    setStatus(string.format("ЗАХВАЧЕНО: %d", #state.captured), Color3.fromRGB(120, 200, 120))
+    if state.looping then stopLoop() end
+    -- прокрутить список к концу, чтобы показать все захваченные
+    task.defer(function()
+        pcall(function()
+            if ListFrame.AbsoluteCanvasSize.Y > ListFrame.AbsoluteSize.Y then
+                ListFrame.CanvasPosition = Vector2.new(0, ListFrame.AbsoluteCanvasSize.Y)
+            end
+        end)
+    end)
+    setStatus(string.format("ОСТАНОВЛЕНО • ЗАХВАЧЕНО: %d", #state.captured), Color3.fromRGB(120, 200, 120))
 end)
 
 PlayOnceBtn.MouseButton1Click:Connect(function()
@@ -475,18 +546,24 @@ PlayOnceBtn.MouseButton1Click:Connect(function()
     setStatus("ОДИН ПРОХОД...", Color3.fromRGB(80, 180, 255))
     task.spawn(function()
         fireAll()
-        setStatus("ГОТОВО", Color3.fromRGB(120, 200, 120))
+        setStatus(string.format("ГОТОВО • ПОКУПОК: %d", #state.captured), Color3.fromRGB(120, 200, 120))
     end)
 end)
 
 LoopBtn.MouseButton1Click:Connect(function()
-    if state.looping then stopLoop() else startLoop() end
+    if state.looping then
+        stopLoop()
+        setStatus(string.format("ЦИКЛ ОСТАНОВЛЕН • ЗАХВАЧЕНО: %d", #state.captured), Color3.fromRGB(120, 200, 120))
+    else
+        startLoop()
+    end
 end)
 
 ClearBtn.MouseButton1Click:Connect(function()
     if state.looping then stopLoop() end
     state.captured = {}
-    rebuildList()
+    state.lastSeen = ""
+    clearList()
     setStatus("ОЧИЩЕНО", Color3.fromRGB(120, 200, 120))
 end)
 
@@ -498,6 +575,10 @@ end)
 
 AntiAfkBtn.MouseButton1Click:Connect(function()
     if state.antiAfk then disableAntiAfk() else enableAntiAfk() end
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    shutdown()
 end)
 
 setStatus("ГОТОВ — НАЖМИ ЗАХВАТ", Color3.fromRGB(120, 200, 120))
