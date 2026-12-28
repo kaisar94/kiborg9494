@@ -34,6 +34,9 @@
 --     дедуп по ключу, стоп-скан по повторному нажатию, очередь новых объектов во время скана
 --   - Сортировка списка: + «новые», + «невзятые», тип/локация с tie-break по дистанции, свежие дистанции
 --   - Список предметов показывает ВЕСЬ найденный результат (без лимита 200), отрисовка партиями по 150
+--   - Новая вкладка «Ресурсы» (💎): скан валют/энергии/скорости (leaderstats, значения игрока, числовые
+--     атрибуты, WalkSpeed/JumpPower, значения с валютными именами в PlayerGui/ReplicatedStorage) и
+--     автоматический ползунок на каждое найденное значение; живая синхронизация, фильтр, автопоиск при открытии
 --   - Автофарм: порядок обхода «дальние сначала» (по умолчанию) / «ближние сначала», бейдж текущей цели
 
 -- ═══════════ RE-INJECT GUARD ═══════════
@@ -126,6 +129,7 @@ local S = {
     Incremental=true, Inc={queue={}, scheduled=false, dirty=false},
     _uidSeq=0, _objIndex=setmetatable({}, {__mode="k"}), _keyIndex={},
     Waypoints={},
+    Vals={list={}, query="", rows={}, connIds={}, lastScan=0}, -- вкладка «Ресурсы»: валюты/энергия/скорость
     Hotkeys={spawn="Q"}, -- единственный хоткей: Q — ТП на спавн
     _itemRows = {},
 }
@@ -2353,7 +2357,7 @@ progressBar = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.g
 round(progressBar, 2); gradTri(progressBar, C.green, C.cyan, C.accent, 0)
 
 -- ═══════════ TABS ═══════════
-local TAB_COUNT = 3
+local TAB_COUNT = 4
 local tabBar = mk("Frame", { Size = UDim2.new(1, -16, 0, 30), Position = UDim2.new(0, 8, 0, 60),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
 round(tabBar, 9); stroke(tabBar, C.border, 1, 0.5); pad(tabBar, 4)
@@ -2386,6 +2390,7 @@ local function switchTab(name)
             end
         end)
     end
+    if name == "vals" and S._scanVals then spcall(S._scanVals) end
     saveCfg()
 end
 local function addTab(name, label, icon)
@@ -2413,6 +2418,7 @@ end
 local tabFarm = addTab("farm", "Фарм", "🔍")
 local tabAdmin = addTab("admin", "Админ", "👑")
 local tabAuto = addTab("auto", "Автофарм", "🤖")
+local tabVals = addTab("vals", "Ресурсы", "💎")
 
 setMinimized = function(v)
     S.Minimized = v; saveCfg()
@@ -2536,6 +2542,7 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
         BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 7 }, trackF)
     local st = { Value = def }
     local function fmt(v)
+        if decimals == -1 then return fmtNum(math.floor(v)) end
         if decimals == 0 then return tostring(math.floor(v)) end
         return string.format("%."..decimals.."f", v)
     end
@@ -2555,6 +2562,7 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     local dg = false
     slider_conn_seq = slider_conn_seq + 1
     local cid = slider_conn_seq
+    st._cid = cid
     track("sliderBegin_"..cid, db.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 then dg = true; setX(i.Position.X) end
     end))
@@ -3226,6 +3234,246 @@ button(tabAuto, "🧹 Сбросить прогресс", C.red, function()
     spcall(refreshItemList)
 end, 11)
 
+-- ═══════════ TAB VALUES: валюты / энергия / скорость ═══════════
+-- Сканирует числовые значения игры (leaderstats, статы игрока, атрибуты, Humanoid,
+-- значения с «валютными» именами в PlayerGui/ReplicatedStorage) и на каждое
+-- найденное значение автоматически создаёт ползунок для изменения.
+local VAL_HINTS = {"coin","cash","gem","gold","money","token","credit","crystal","diamond","ruby","shard","soul",
+    "energy","stamina","mana","power","speed","xp","exp","level","point","ticket","key","fuel","health","hp",
+    "shield","strength","luck","rebirth","buck","bux","silver","bronze","star","dust","essence","candy","charge",
+    "battery","oxygen","hunger","thirst","currency","wallet","balance","stat"}
+local VAL_SPEED_WORDS = {"speed","jump","walk"}
+local VAL_ENERGY_WORDS = {"energy","stamina","mana","fuel","charge","battery","oxygen","hunger","thirst","power"}
+local VAL_GEM_WORDS = {"gem","diamond","crystal","ruby","shard"}
+local VAL_COIN_WORDS = {"coin","gold","cash","money","silver","bronze","buck","bux","token","credit"}
+
+local function valHas(low, words)
+    for _, w in ipairs(words) do
+        if string.find(low, w, 1, true) then return true end
+    end
+    return false
+end
+local function valIcon(name, key)
+    local low = string.lower(tostring(name or ""))
+    if key == "WalkSpeed" or key == "JumpPower" or key == "JumpHeight" or valHas(low, VAL_SPEED_WORDS) then return "🏃" end
+    if valHas(low, VAL_ENERGY_WORDS) then return "⚡" end
+    if low == "hp" or string.find(low, "health", 1, true) or string.find(low, "shield", 1, true) then return "❤" end
+    if valHas(low, VAL_GEM_WORDS) then return "💎" end
+    if valHas(low, VAL_COIN_WORDS) then return "💰" end
+    return "🔢"
+end
+local function valNiceMax(v)
+    v = tonumber(v) or 0
+    if v <= 1000 then return 1000 end
+    local okL, e = pcall(function() return math.ceil(math.log10(v * 2)) end)
+    local m = (okL and e) and (10 ^ e) or (v * 2)
+    if m < v then m = v * 2 end
+    return math.min(m, 1e15)
+end
+local function valRange(name, key, v)
+    if key == "WalkSpeed" then return 0, 500, 1 end
+    if key == "JumpPower" then return 0, 1000, 1 end
+    if key == "JumpHeight" then return 0, 500, 1 end
+    local low = string.lower(tostring(name or ""))
+    if valHas(low, VAL_SPEED_WORDS) then return 0, 500, 1 end
+    return 0, math.max(1000, valNiceMax(v)), -1
+end
+local function readVal(e)
+    if e.kind == "value" then
+        if e.obj and e.obj.Parent then
+            local ok, v = pcall(function() return e.obj.Value end)
+            if ok and type(v) == "number" then return v end
+        end
+    elseif e.kind == "attr" then
+        local ok, v = pcall(function() return LP:GetAttribute(e.key) end)
+        if ok and type(v) == "number" then return v end
+    elseif e.kind == "prop" then
+        local h = getHum()
+        if h then
+            local ok, v = pcall(function() return h[e.key] end)
+            if ok and type(v) == "number" then return v end
+        end
+    end
+    return nil
+end
+local function applyVal(e, v)
+    if type(v) ~= "number" then return end
+    if e.kind == "value" then
+        local o = e.obj
+        if not (o and o.Parent) then return end
+        if o:IsA("IntValue") or o:IsA("IntConstrainedValue") then v = math.floor(v + 0.5) end
+        if o:IsA("IntConstrainedValue") then
+            local lo, hi = o.MinValue, o.MaxValue
+            if type(lo) == "number" and type(hi) == "number" and hi >= lo then v = math.clamp(v, lo, hi) end
+        end
+        spcall(function() o.Value = v end)
+    elseif e.kind == "attr" then
+        spcall(function() LP:SetAttribute(e.key, v) end)
+    elseif e.kind == "prop" then
+        local h = getHum()
+        if h then spcall(function() h[e.key] = v end) end
+    end
+    e.value = v
+end
+
+local function scanVals()
+    local list, seen = {}, {}
+    local function push(e)
+        if seen[e.id] then return end
+        seen[e.id] = true
+        table.insert(list, e)
+    end
+    local function pushValueObj(o, source)
+        local okV, v = pcall(function() return o.Value end)
+        if not okV or type(v) ~= "number" then return end
+        local min, max, dec = valRange(o.Name, nil, v)
+        push({ id = "v:" .. o:GetFullName(), kind = "value", obj = o, name = o.Name, source = source,
+            value = v, min = min, max = max, decimals = dec, icon = valIcon(o.Name) })
+    end
+    -- 1) значения самого игрока: leaderstats, статы, скрытые Value-объекты (PlayerGui — отдельно ниже)
+    local okD, lpDesc = pcall(function() return LP:GetDescendants() end)
+    if okD and lpDesc then
+        for _, o in ipairs(lpDesc) do
+            if o:IsA("ValueBase") and not (PlayerGui and o:IsDescendantOf(PlayerGui)) then
+                local src, inLS = "Player", false
+                local cur = o.Parent
+                while cur and cur ~= LP do
+                    if cur.Name == "leaderstats" then inLS = true; break end
+                    cur = cur.Parent
+                end
+                if inLS then src = "leaderstats"
+                elseif o.Parent and o.Parent ~= LP then src = o.Parent.Name end
+                pushValueObj(o, src)
+            end
+        end
+    end
+    -- 2) числовые атрибуты игрока
+    local okA, attrs = pcall(function() return LP:GetAttributes() end)
+    if okA and type(attrs) == "table" then
+        for k, v in pairs(attrs) do
+            if type(v) == "number" then
+                local min, max, dec = valRange(k, nil, v)
+                push({ id = "a:" .. tostring(k), kind = "attr", key = k, name = tostring(k), source = "атрибут",
+                    value = v, min = min, max = max, decimals = dec, icon = valIcon(k) })
+            end
+        end
+    end
+    -- 3) скорость и прыжок персонажа
+    local h = getHum()
+    if h then
+        local function pushProp(key, label)
+            local okP, v = pcall(function() return h[key] end)
+            if okP and type(v) == "number" then
+                local min, max, dec = valRange(label, key, v)
+                push({ id = "p:" .. key, kind = "prop", key = key, name = label, source = "Humanoid",
+                    value = v, min = min, max = max, decimals = dec, icon = valIcon(label, key) })
+            end
+        end
+        pushProp("WalkSpeed", "WalkSpeed")
+        if h.UseJumpPower then pushProp("JumpPower", "JumpPower") else pushProp("JumpHeight", "JumpHeight") end
+    end
+    -- 4) значения с «валютными» именами в PlayerGui и ReplicatedStorage
+    local function pushContainer(container, source, limit)
+        if not container then return end
+        local okC, desc = pcall(function() return container:GetDescendants() end)
+        if not okC or not desc then return end
+        local n = 0
+        for _, o in ipairs(desc) do
+            if n >= limit then break end
+            if o:IsA("ValueBase") and matchKeywords(o.Name, VAL_HINTS) then
+                n = n + 1
+                pushValueObj(o, source)
+            end
+        end
+    end
+    pushContainer(PlayerGui, "PlayerGui", 80)
+    pushContainer(ReplicatedStorage, "ReplicatedStorage", 80)
+
+    local rank = { leaderstats = 1, Player = 2, ["атрибут"] = 3, Humanoid = 4, PlayerGui = 5, ReplicatedStorage = 6 }
+    table.sort(list, function(a, b)
+        local ra, rb = rank[a.source] or 9, rank[b.source] or 9
+        if ra ~= rb then return ra < rb end
+        local an, bn = string.lower(a.name), string.lower(b.name)
+        if an ~= bn then return an < bn end
+        return tostring(a.id) < tostring(b.id)
+    end)
+    S.Vals.list = list
+    S.Vals.lastScan = tick()
+    return #list
+end
+
+local valHost, valBadge
+local valRenderSeq = 0
+local function renderValList()
+    if not valHost then return end
+    valRenderSeq = valRenderSeq + 1
+    -- отключаем коннекты прошлых слайдеров и чистим строки
+    for _, cid in ipairs(S.Vals.connIds) do
+        untrack("sliderBegin_" .. cid); untrack("sliderMove_" .. cid); untrack("sliderEnd_" .. cid)
+    end
+    S.Vals.connIds = {}
+    S.Vals.rows = {}
+    for _, c in ipairs(valHost:GetChildren()) do
+        if not c:IsA("UIListLayout") then c:Destroy() end
+    end
+    local q = string.lower(S.Vals.query or "")
+    local shown = 0
+    for _, e in ipairs(S.Vals.list) do
+        local hay = string.lower(e.name .. " " .. tostring(e.source))
+        if q == "" or string.find(hay, q, 1, true) then
+            shown = shown + 1
+            local row = { entry = e, lastSet = e.value }
+            local st = slider(valHost, e.icon .. " " .. e.name .. "  ·  " .. tostring(e.source),
+                e.min, e.max, math.clamp(e.value, e.min, e.max), function(v)
+                    applyVal(e, v)
+                    row.lastSet = v
+                end, shown, e.decimals)
+            row.st = st
+            table.insert(S.Vals.connIds, st._cid)
+            table.insert(S.Vals.rows, row)
+        end
+    end
+    if shown == 0 then
+        local empty = mk("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1,
+            LayoutOrder = 1, ZIndex = 3 }, valHost)
+        mk("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+            Text = (#S.Vals.list == 0 and "Ничего не найдено — нажми «Найти значения»" or "Нет совпадений по фильтру"),
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, empty)
+    end
+    if valBadge then
+        valBadge.Text = ("ползунков: %d  ·  найдено: %d"):format(shown, #S.Vals.list)
+    end
+end
+
+local function scanValsAndRender()
+    local n = scanVals()
+    renderValList()
+    if n > 0 then
+        S._lastEventText = ("Ресурсы: найдено %d значений"):format(n)
+        sound(SFX.ok)
+    else
+        S._lastEventText = "Ресурсы: значения не найдены"
+        sound(SFX.fail)
+    end
+end
+
+section(tabVals, "Валюты · энергия · скорость", "💎", 0, C.accent2)
+button(tabVals, "🔍 Найти значения", C.accent, function() spcall(scanValsAndRender) end, 1)
+valBadge = badge(tabVals, "ползунков: 0  ·  найдено: 0", C.text2, 2, 22)
+mkInput(tabVals, "Фильтр по названию...", S.Vals.query, function(t)
+    S.Vals.query = t
+    spcall(renderValList)
+end, 3)
+valHost = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1,
+    BorderSizePixel = 0, LayoutOrder = 4, ZIndex = 2 }, tabVals)
+pcall(function() valHost.AutomaticSize = Enum.AutomaticSize.Y end)
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, valHost)
+-- автопоиск при первом открытии вкладки
+S._scanVals = function()
+    if #S.Vals.list == 0 then spcall(scanValsAndRender) end
+end
+
 -- ═══════════ ЖИВОЙ СТАТУС / UI TICK ═══════════
 local _uiTick = 0
 local _lastToastText = ""
@@ -3269,6 +3517,17 @@ track("uiTick", RunService.Heartbeat:Connect(function()
             spcall(refreshItemList)
             if locDD then spcall(locDD.Refresh) end
             if S.ItemESP.on and refreshItemESP then spcall(refreshItemESP) end
+        end
+        -- живая синхронизация ползунков вкладки «Ресурсы», если игра сама меняет значения
+        if S.ActiveTab == "vals" and #S.Vals.rows > 0 then
+            for _, row in ipairs(S.Vals.rows) do
+                local e = row.entry
+                local cur = readVal(e)
+                if cur ~= nil and math.abs(cur - (row.lastSet or cur)) > 0.001 then
+                    row.lastSet = cur
+                    spcall(row.st.Set, math.clamp(cur, e.min, e.max), false)
+                end
+            end
         end
         if S.Minimized then
             local state = S.AutoFarm.on and "АФ" or (S.ScanRunning and "скан" or "ожидание")
