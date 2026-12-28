@@ -22,6 +22,10 @@
 --   - TouchInterest убран (не репликуется на клиент), остался TouchTransmitter
 --   - свёрнутая шапка не обрезается, заголовок не наезжает на статус
 --   - HOTKEY: Q — мгновенный ТП на спавн (не срабатывает при вводе текста)
+--   - Тумблеры «Возврат на спавн после сбора» и «Сначала добирать текущую локацию» (TSP-лайт)
+--   - Настраиваемые хоткеи: спавн, TP к ближайшему предмету, рескан, автофарм, fly, скрыть окно
+--   - Точки (waypoints): сохранить текущую позицию, список, TP/удаление, хранятся в конфиге
+--   - Инкрементальный скан: новые объекты подхватываются через DescendantAdded без полного скана
 
 -- ═══════════ RE-INJECT GUARD ═══════════
 for _, key in ipairs({ "__KAISAR_V583", "__KAISAR_V582", "__KAISAR_V581", "__KAISAR_V580", "__KAISAR_V570" }) do
@@ -108,7 +112,12 @@ local S = {
     Minimized=false, CompactUI=false, ActiveTab="farm",
     WinX=0, WinY=0, WinXSaved=false, WinYSaved=false,
     Debug=false,
-    AutoFarm={on=false, mode="all", delay=0.15, thread=nil, failed={}},
+    AutoFarm={on=false, mode="all", delay=0.15, thread=nil, failed={},
+        returnSpawn=true, locationQueue=true},
+    Incremental=true, Inc={queue={}, scheduled=false, dirty=false},
+    _uidSeq=0, _objIndex=setmetatable({}, {__mode="k"}), _keyIndex={},
+    Waypoints={},
+    Hotkeys={spawn="Q", tpNearest="E", rescan="R", autoFarm="X", fly="F", ui="H"},
     _itemRows = {},
 }
 
@@ -269,7 +278,18 @@ local function cfgSer()
         TPMode=S.TPMode,
         WinX=S.WinXSaved and S.WinX or nil, WinY=S.WinYSaved and S.WinY or nil,
         ListFilter=S.ListFilter, ListSort=S.ListSort, ListLocation=S.ListLocation,
-        AutoFarm={on=S.AutoFarm.on, mode=S.AutoFarm.mode, delay=S.AutoFarm.delay},
+        AutoFarm={on=S.AutoFarm.on, mode=S.AutoFarm.mode, delay=S.AutoFarm.delay,
+            returnSpawn=S.AutoFarm.returnSpawn, locationQueue=S.AutoFarm.locationQueue},
+        Incremental=S.Incremental,
+        Hotkeys={spawn=S.Hotkeys.spawn, tpNearest=S.Hotkeys.tpNearest, rescan=S.Hotkeys.rescan,
+            autoFarm=S.Hotkeys.autoFarm, fly=S.Hotkeys.fly, ui=S.Hotkeys.ui},
+        Waypoints=(function()
+            local l = {}
+            for _, w in ipairs(S.Waypoints) do
+                table.insert(l, {n=w.name, x=w.pos.X, y=w.pos.Y, z=w.pos.Z})
+            end
+            return l
+        end)(),
     })
 end
 local function cfgApply(c)
@@ -311,6 +331,29 @@ local function cfgApply(c)
         S.AutoFarm.on = c.AutoFarm.on == true
         S.AutoFarm.mode = c.AutoFarm.mode or "all"
         S.AutoFarm.delay = tonumber(c.AutoFarm.delay) or 0.15
+        S.AutoFarm.returnSpawn = c.AutoFarm.returnSpawn ~= false
+        S.AutoFarm.locationQueue = c.AutoFarm.locationQueue ~= false
+    end
+    S.Incremental = c.Incremental ~= false
+    if type(c.Hotkeys) == "table" then
+        for _, k in ipairs({"spawn", "tpNearest", "rescan", "autoFarm", "fly", "ui"}) do
+            local v = c.Hotkeys[k]
+            if type(v) == "string" and #v > 0 then S.Hotkeys[k] = v end
+        end
+    end
+    if type(c.Waypoints) == "table" then
+        S.Waypoints = {}
+        for _, w in ipairs(c.Waypoints) do
+            if type(w) == "table" then
+                local px, py, pz = tonumber(w.x), tonumber(w.y), tonumber(w.z)
+                if px and py and pz then
+                    table.insert(S.Waypoints, {
+                        name = tostring(w.n or ("Точка " .. (#S.Waypoints + 1))),
+                        pos = Vector3.new(px, py, pz),
+                    })
+                end
+            end
+        end
     end
 end
 local function saveCfg() sw(CFG, cfgSer()) end
@@ -1286,23 +1329,27 @@ _G.__KAISAR_V583._charWatchdog = task.spawn(function()
     end
 end)
 
--- ═══════════ HOTKEY: Q — мгновенно на спавн ═══════════
-track("hotkeyQ", UIS.InputBegan:Connect(function(input, gameProcessed)
-    if input.KeyCode ~= Enum.KeyCode.Q then return end
-    if gameProcessed then return end
-    local okF, focus = pcall(function() return UIS:GetFocusedTextBox() end)
-    if okF and focus then return end
-    spcall(function() forceTPSpawn(false, false, "Q") end)
-end))
+-- (хоткеи вынесены в конец файла — там уже доступны startScan/startAutoFarm и т.д.)
 
 -- ═══════════ SCAN ENGINE ═══════════
+local function rebuildItemIndex()
+    local oi = setmetatable({}, {__mode = "k"})
+    local ki = {}
+    for _, it in ipairs(S.Items) do
+        if it.obj then oi[it.obj] = it end
+        if it.key then ki[it.key] = it end
+    end
+    S._objIndex = oi
+    S._keyIndex = ki
+end
+
 local function scanAllProgressive(onProgress)
     S.ScanAbort = false
     local t0 = tick()
     S.Items = {}
     S.ScanStats.byKind = {fruit=0, egg=0, prompt=0, click=0, tool=0, touch=0, npc=0, location=0}
     local r = getRoot()
-    if not r then return 0 end
+    if not r then S._uidSeq = 0; rebuildItemIndex(); return 0 end
     local myPos = r.Position
 
     kindCache = setmetatable({}, {__mode = "k"})
@@ -1320,7 +1367,7 @@ local function scanAllProgressive(onProgress)
     local total = #candidates
     S.ScanStats.lastScanTotal = total
     local found = 0
-    local uid = 0
+    local uid = S._uidSeq or 0
     local myChar = LP.Character
     local bp = getBP()
     local skipRoots = {}
@@ -1389,9 +1436,76 @@ local function scanAllProgressive(onProgress)
     S.Prof.lastScanAt = tick()
     S.ScanStats.lastScanProgress = total
     S.ScanStats.lastScanFound = found
+    S._uidSeq = uid
+    rebuildItemIndex()
     if onProgress then spcall(onProgress, total, total, found) end
     return found
 end
+
+-- ═══════════ INCREMENTAL SCAN ═══════════
+-- Новые объекты в workspace попадают в очередь и добавляются в S.Items без полного скана
+local function tryAddItem(o)
+    if not o or o == WS then return false end
+    if S.ScanRunning then return false end
+    if S._objIndex and S._objIndex[o] then return false end
+    local myChar = LP.Character
+    if myChar and o:IsDescendantOf(myChar) then return false end
+    local bp = getBP(); if bp and o:IsDescendantOf(bp) then return false end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and plr.Character and o:IsDescendantOf(plr.Character) then return false end
+    end
+    local kind, action = detectKind(o)
+    if not kind then return false end
+    if not PICKABLE_KINDS[kind] and kind ~= "npc" and kind ~= "location" then return false end
+    local p = objPos(o); if not p then return false end
+    local r = getRoot(); local myPos = r and r.Position or p
+    local d = (p - myPos).Magnitude
+    if d > S.ScanRange then return false end
+    local key
+    if kind == "npc" then
+        key = o:GetFullName()
+    else
+        key = o.Name.."_"..math.floor(p.X).."_"..math.floor(p.Y).."_"..math.floor(p.Z)
+    end
+    if S._keyIndex and S._keyIndex[key] then return false end
+    local loc = getLocation(o)
+    S._uidSeq = (S._uidSeq or 0) + 1
+    local item = { uid = S._uidSeq, obj = o, pos = p, dist = d, name = o.Name, key = key,
+        kind = kind, action = action, location = loc }
+    table.insert(S.Items, item)
+    if S._objIndex then S._objIndex[o] = item end
+    if S._keyIndex then S._keyIndex[key] = item end
+    if S.ScanStats.byKind[kind] then S.ScanStats.byKind[kind] = S.ScanStats.byKind[kind] + 1 end
+    S.Inc.dirty = true
+    return true
+end
+
+local function processIncQueue()
+    local q = S.Inc.queue
+    S.Inc.scheduled = false
+    if #q == 0 then return end
+    local n = 0
+    while #q > 0 and n < 30 do
+        local o = table.remove(q, 1)
+        n = n + 1
+        spcall(tryAddItem, o)
+    end
+    if #q > 0 then
+        S.Inc.scheduled = true
+        task.delay(0.15, function() spcall(processIncQueue) end)
+    end
+end
+
+track("incScanAdded", WS.DescendantAdded:Connect(function(o)
+    if not S.Incremental or S.ScanRunning then return end
+    local q = S.Inc.queue
+    if #q >= 500 then return end
+    table.insert(q, o)
+    if not S.Inc.scheduled then
+        S.Inc.scheduled = true
+        task.delay(0.25, function() spcall(processIncQueue) end)
+    end
+end))
 
 -- ═══════════ GRAB + VERIFY ═══════════
 local function grabAndVerify(o, holdBarFrame, holdBarFill)
@@ -1409,6 +1523,7 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
     local tpHappened = false
     local function tpBackIfPossible(channel)
         if tpHappened then return end
+        if not S.AutoFarm.returnSpawn then return end
         if not S.SpawnPos then return end
         tpHappened = true
         spcall(function() forceTPSpawn(false, true, channel or "grab") end)
@@ -1581,16 +1696,29 @@ local function pickAutofarmTarget()
     local myPos = hrp.Position
     local best, bestScore = nil, math.huge
     local mode = S.AutoFarm.mode
+    local function eligible(item)
+        if not (item.obj and item.obj.Parent) then return false end
+        if S.Progress[item.key] or item.kind == "location" then return false end
+        if (S.AutoFarm.failed[item.key] or 0) >= AUTOFARM_MAX_RETRIES then return false end
+        return mode == "all" or mode == item.kind
+    end
     for _, item in ipairs(S.Items) do
-        if item.obj and item.obj.Parent and not S.Progress[item.key] and item.kind ~= "location" then
-            local fails = S.AutoFarm.failed[item.key] or 0
-            if fails < AUTOFARM_MAX_RETRIES then
-                if mode == "all" or mode == item.kind then
-                    local score = item.dist or ((item.pos - myPos).Magnitude)
-                    if score < bestScore then best = item; bestScore = score end
-                end
+        if eligible(item) then
+            local score = item.dist or ((item.pos - myPos).Magnitude)
+            if score < bestScore then best = item; bestScore = score end
+        end
+    end
+    -- TSP-лайт: сначала добираем предметы той локации, в которой лежит ближайшая цель
+    if best and S.AutoFarm.locationQueue and best.location then
+        local loc = best.location
+        local bestInLoc, bestInLocScore = nil, math.huge
+        for _, item in ipairs(S.Items) do
+            if item.location == loc and eligible(item) then
+                local score = item.dist or ((item.pos - myPos).Magnitude)
+                if score < bestInLocScore then bestInLoc = item; bestInLocScore = score end
             end
         end
+        if bestInLoc then return bestInLoc end
     end
     return best
 end
@@ -2298,8 +2426,7 @@ refreshItemList = function()
 end
 
 -- ═══════════ TAB FARM ═══════════
-section(tabFarm, "Сканер", "🔍", 0, C.accent)
-button(tabFarm, "🔍 Сканировать", C.accent, function()
+local function startScan()
     if S.ScanRunning then return end
     S.ScanRunning = true
     showLoadOverlay()
@@ -2316,7 +2443,10 @@ button(tabFarm, "🔍 Сканировать", C.accent, function()
         S._lastEventText = ("Скан: найдено %d"):format(#S.Items)
         sound(SFX.ok)
     end)
-end, 1)
+end
+
+section(tabFarm, "Сканер", "🔍", 0, C.accent)
+button(tabFarm, "🔍 Сканировать", C.accent, startScan, 1)
 
 button(tabFarm, "💾 Запомнить спавн", C.green, function()
     if rememberSpawn() then
@@ -2328,7 +2458,7 @@ button(tabFarm, "💾 Запомнить спавн", C.green, function()
     end
 end, 2)
 
-button(tabFarm, "🏠 ТП на спавн (Q)", C.cyan, function()
+local tpSpawnBtn = button(tabFarm, ("🏠 ТП на спавн (%s)"):format(S.Hotkeys.spawn), C.cyan, function()
     if forceTPSpawn(false, false, "кнопка") then
         sound(SFX.spawn)
     else
@@ -2350,23 +2480,104 @@ do
     end, 5)
 end
 
-section(tabFarm, "Настройки скана", "⚙", 6, C.accent2)
+-- Точки (waypoints)
+local wpHost
+local function refreshWaypointList()
+    if not wpHost then return end
+    for _, c in ipairs(wpHost:GetChildren()) do
+        if c:IsA("Frame") then c:Destroy() end
+    end
+    if #S.Waypoints == 0 then
+        local empty = mk("Frame", { Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1,
+            LayoutOrder = 1, ZIndex = 3 }, wpHost)
+        mk("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "точек пока нет",
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 10,
+            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, empty)
+        return
+    end
+    for i, w in ipairs(S.Waypoints) do
+        local wi = i
+        local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.card,
+            BorderSizePixel = 0, LayoutOrder = wi, ZIndex = 3 }, wpHost)
+        round(row, 6); stroke(row, C.border, 1, 0.3)
+        mk("TextLabel", { Size = UDim2.new(1, -100, 0, 14), Position = UDim2.new(0, 10, 0, 3),
+            BackgroundTransparency = 1, Text = w.name, TextColor3 = C.text,
+            Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, row)
+        mk("TextLabel", { Size = UDim2.new(1, -100, 0, 12), Position = UDim2.new(0, 10, 0, 18),
+            BackgroundTransparency = 1,
+            Text = ("%d, %d, %d"):format(math.floor(w.pos.X), math.floor(w.pos.Y), math.floor(w.pos.Z)),
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 9,
+            TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, row)
+        local tpBtn = mk("TextButton", { Size = UDim2.new(0, 32, 0, 24), Position = UDim2.new(1, -70, 0.5, -12),
+            BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "TP", TextColor3 = Color3.new(1,1,1),
+            Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, ZIndex = 5 }, row)
+        round(tpBtn, 6)
+        tpBtn.MouseButton1Click:Connect(function()
+            spcall(function()
+                tpTo(w.pos + Vector3.new(0, 3, 0))
+                sound(SFX.tp)
+                S._lastEventText = ("ТП → %s"):format(w.name)
+            end)
+        end)
+        local delBtn = mk("TextButton", { Size = UDim2.new(0, 26, 0, 24), Position = UDim2.new(1, -34, 0.5, -12),
+            BackgroundColor3 = C.red, BorderSizePixel = 0, Text = "✕", TextColor3 = Color3.new(1,1,1),
+            Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, ZIndex = 5 }, row)
+        round(delBtn, 6)
+        delBtn.MouseButton1Click:Connect(function()
+            spcall(function()
+                table.remove(S.Waypoints, wi)
+                saveCfg()
+                refreshWaypointList()
+            end)
+        end)
+    end
+end
+
+local function addWaypoint()
+    local r = getRoot()
+    if not r then
+        sound(SFX.fail)
+        S._lastEventText = "Точка: нет персонажа"
+        return
+    end
+    table.insert(S.Waypoints, { name = ("Точка %d"):format(#S.Waypoints + 1), pos = r.Position })
+    saveCfg()
+    refreshWaypointList()
+    sound(SFX.ok)
+    S._lastEventText = ("Точка сохранена (%d)"):format(#S.Waypoints)
+end
+
+section(tabFarm, "Точки", "📍", 6, C.cyan)
+button(tabFarm, "📍 Сохранить текущую позицию", C.green, addWaypoint, 7)
+wpHost = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1,
+    BorderSizePixel = 0, LayoutOrder = 8, ZIndex = 2 }, tabFarm)
+pcall(function() wpHost.AutomaticSize = Enum.AutomaticSize.Y end)
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, wpHost)
+refreshWaypointList()
+
+section(tabFarm, "Настройки скана", "⚙", 9, C.accent2)
 toggle(tabFarm, "Глубокий скан (по ключевым словам)", S.DeepScan, function(v)
     S.DeepScan = v; saveCfg()
-end, 7)
+end, 10)
 slider(tabFarm, "Радиус скана (студы)", 500, 1000000, math.clamp(S.ScanRange, 500, 1000000), function(v)
     S.ScanRange = v; saveCfg()
-end, 8)
+end, 11)
 toggle(tabFarm, "ESP предметов", S.ItemESP.on, function(v)
     if v then startItemESP() else stopItemESP() end
     saveCfg()
-end, 9)
+end, 12)
+toggle(tabFarm, "Инкрементальный скан (новые объекты)", S.Incremental, function(v)
+    S.Incremental = v
+    if v then S.Inc.dirty = true end
+    saveCfg()
+end, 13)
 
-section(tabFarm, "Найденные объекты", "📦", 10, C.gold)
+section(tabFarm, "Найденные объекты", "📦", 14, C.gold)
 mkInput(tabFarm, "Поиск по названию...", S.ListQuery, function(t)
     S.ListQuery = t
     spcall(refreshItemList)
-end, 11)
+end, 15)
 do
     local filterOptions = {"все", "не взято", "взято", "🍎 фрукты", "🥚 яйца", "🔘 промпты", "👆 клики", "🛠 тулзы", "👋 касания", "👤 нпс", "📍 локации"}
     local filterValues  = {"all", "not_taken", "taken", "fruit", "egg", "prompt", "click", "tool", "touch", "npc", "location"}
@@ -2375,7 +2586,7 @@ do
     cycleBtn(tabFarm, "Фильтр", filterOptions, filterInit, function(_, idx)
         S.ListFilter = filterValues[idx] or "all"
         saveCfg(); spcall(refreshItemList)
-    end, 12)
+    end, 16)
 
     local sortOptions = {"ближе сначала", "дальше сначала", "имя А-Я", "имя Я-А", "тип", "локация"}
     local sortValues  = {"dist_asc", "dist_desc", "name_asc", "name_desc", "kind", "loc"}
@@ -2384,7 +2595,7 @@ do
     cycleBtn(tabFarm, "Сортировка", sortOptions, sortInit, function(_, idx)
         S.ListSort = sortValues[idx] or "dist_asc"
         saveCfg(); spcall(refreshItemList)
-    end, 13)
+    end, 17)
 end
 
 do
@@ -2393,7 +2604,7 @@ do
     local _, _, locSet = cycleBtn(tabFarm, "Локация", locOptions, 1, function(_, idx)
         S.ListLocation = locValues[idx] or "all"
         saveCfg(); spcall(refreshItemList)
-    end, 14)
+    end, 18)
     locDD = { Refresh = function()
         local seen, list, vals = {}, {"все локации"}, {"all"}
         for _, it in ipairs(S.Items) do
@@ -2411,9 +2622,9 @@ do
     end }
 end
 
-itemListStats = badge(tabFarm, "0 / 0", C.cyan, 15, 24)
+itemListStats = badge(tabFarm, "0 / 0", C.cyan, 19, 24)
 itemListSF = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1,
-    BorderSizePixel = 0, LayoutOrder = 16, ZIndex = 2 }, tabFarm)
+    BorderSizePixel = 0, LayoutOrder = 20, ZIndex = 2 }, tabFarm)
 pcall(function() itemListSF.AutomaticSize = Enum.AutomaticSize.Y end)
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, itemListSF)
 
@@ -2541,6 +2752,46 @@ button(tabAdmin, "🧹 Сбросить прогресс", C.red, function()
     S._lastEventText = "Прогресс сброшен"
 end, 24)
 
+section(tabAdmin, "Хоткеи", "⌨", 25, C.neon)
+do
+    local keyOptions = {"Q","E","R","T","F","G","H","X","Z","V","B","N","M","U","Y","C","K","L","P"}
+    local function keyInit(cur)
+        for i, k in ipairs(keyOptions) do if k == cur then return i end end
+        return 1
+    end
+    local hkSetters = {}
+    local function refreshHotkeyLabels()
+        for action, setter in pairs(hkSetters) do
+            setter(keyInit(S.Hotkeys[action]))
+        end
+    end
+    local hotkeyDefs = {
+        {"spawn", "ТП на спавн"},
+        {"tpNearest", "ТП к ближайшему предмету"},
+        {"rescan", "Пересканировать"},
+        {"autoFarm", "Старт/стоп автофарма"},
+        {"fly", "Fly вкл/выкл"},
+        {"ui", "Скрыть/показать окно"},
+    }
+    for i, def in ipairs(hotkeyDefs) do
+        local action, label = def[1], def[2]
+        local _, _, setter = cycleBtn(tabAdmin, label, keyOptions, keyInit(S.Hotkeys[action]), function(key)
+            local old = S.Hotkeys[action]
+            for a, k in pairs(S.Hotkeys) do
+                if a ~= action and k == key then S.Hotkeys[a] = old end
+            end
+            S.Hotkeys[action] = key
+            saveCfg()
+            refreshHotkeyLabels()
+            if action == "spawn" and tpSpawnBtn then
+                tpSpawnBtn.Text = ("🏠 ТП на спавн (%s)"):format(key)
+            end
+            S._lastEventText = ("Хоткей «%s»: %s"):format(label, key)
+        end, 25 + i)
+        hkSetters[action] = setter
+    end
+end
+
 -- ═══════════ TAB AUTOFARM ═══════════
 section(tabAuto, "Автофарм", "🤖", 0, C.green)
 toggle(tabAuto, "Автофарм", S.AutoFarm.on, function(v)
@@ -2561,15 +2812,21 @@ end
 slider(tabAuto, "Задержка между целями (сек)", 0.05, 1.5, math.clamp(S.AutoFarm.delay, 0.05, 1.5), function(v)
     S.AutoFarm.delay = v; saveCfg()
 end, 3, 2)
+toggle(tabAuto, "Возврат на спавн после сбора", S.AutoFarm.returnSpawn, function(v)
+    S.AutoFarm.returnSpawn = v; saveCfg()
+end, 4)
+toggle(tabAuto, "Сначала добирать текущую локацию", S.AutoFarm.locationQueue, function(v)
+    S.AutoFarm.locationQueue = v; saveCfg()
+end, 5)
 
-local afTotalBadge = badge(tabAuto, "цели: 0", C.text2, 4)
-local afTakenBadge = badge(tabAuto, "взято: 0", C.green, 5)
-local afFailBadge  = badge(tabAuto, "провалено: 0", C.red, 6)
-local afStatusBadge = badge(tabAuto, "—", C.cyan, 7)
+local afTotalBadge = badge(tabAuto, "цели: 0", C.text2, 6)
+local afTakenBadge = badge(tabAuto, "взято: 0", C.green, 7)
+local afFailBadge  = badge(tabAuto, "провалено: 0", C.red, 8)
+local afStatusBadge = badge(tabAuto, "—", C.cyan, 9)
 button(tabAuto, "🧹 Сбросить прогресс", C.red, function()
     clearProg()
     spcall(refreshItemList)
-end, 8)
+end, 10)
 
 -- ═══════════ ЖИВОЙ СТАТУС / UI TICK ═══════════
 local _uiTick = 0
@@ -2593,11 +2850,67 @@ track("uiTick", RunService.Heartbeat:Connect(function()
         if afStatusBadge then
             afStatusBadge.Text = (S._lastEventText ~= "" and S._lastEventText or "—")
         end
+        if S.Inc.dirty and not S.ScanRunning then
+            S.Inc.dirty = false
+            spcall(refreshItemList)
+            if locDD then spcall(locDD.Refresh) end
+            if S.ItemESP.on and refreshItemESP then spcall(refreshItemESP) end
+        end
         if S.Minimized then
             local state = S.AutoFarm.on and "АФ" or (S.ScanRunning and "скан" or "ожидание")
             statusL.Text = ("Kaisar · %d поз. · %s"):format(#S.Items, state)
         end
     end)
+end))
+
+-- ═══════════ HOTKEYS ═══════════
+local function tpToNearestItem()
+    local r = getRoot(); if not r then return end
+    local myPos = r.Position
+    local best, bestD = nil, math.huge
+    for _, it in ipairs(S.Items) do
+        if it.obj and it.obj.Parent and it.kind ~= "location" and not S.Progress[it.key] then
+            local d = (it.pos - myPos).Magnitude
+            if d < bestD then best = it; bestD = d end
+        end
+    end
+    if not best then
+        S._lastEventText = "Хоткей: целей нет"
+        sound(SFX.fail)
+        return
+    end
+    tpTo(best.pos + Vector3.new(0, 3, 0))
+    sound(SFX.tp)
+    S._lastEventText = ("Хоткей → %s (%s)"):format(best.name, fmtDist(bestD))
+end
+
+track("hotkeys", UIS.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    local kc = input.KeyCode
+    if kc == Enum.KeyCode.Unknown then return end
+    local okF, focus = pcall(function() return UIS:GetFocusedTextBox() end)
+    if okF and focus then return end
+    local name = kc.Name
+    local H = S.Hotkeys
+    if name == H.spawn then
+        spcall(function() forceTPSpawn(false, false, "хоткей") end)
+    elseif name == H.tpNearest then
+        spcall(tpToNearestItem)
+    elseif name == H.rescan then
+        spcall(startScan)
+    elseif name == H.autoFarm then
+        spcall(function()
+            if S.AutoFarm.on then stopAutoFarm() else startAutoFarm() end
+            saveCfg()
+        end)
+    elseif name == H.fly then
+        spcall(function()
+            if S.Fly.on then stopFly() else startFly() end
+            saveCfg()
+        end)
+    elseif name == H.ui then
+        spcall(function() gui.Enabled = not gui.Enabled end)
+    end
 end))
 
 -- ═══════════ APPLY LOADED STATE ═══════════
