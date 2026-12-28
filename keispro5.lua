@@ -1,26 +1,41 @@
 -- Luau, Roblox executor, client-side (SOLARA-friendly)
--- Kaisar Lite v59.0 — full (Q-TP spawn + redesigned UI + kept all v58.3 features)
--- CHANGELOG over v58.3:
---   #1 Q-TP: мгновенный телепорт на спавн по клавише Q (настраиваемо, с задержкой анти-спам)
---   #2 Полный редизайн интерфейса: новая палитра, компактные карточки, современные табы,
---      иконки, разделители, живой статус-бар, hover-эффекты
---   #3 Все фичи v58.3 сохранены (one-shot, 3 TP-режима, автофарм, ESP, сканер, прогресс)
---   #4 Добавлена вкладка "Клавиши" с настройкой Q-TP и других хоткеев
---   #5 Доопределён обрезанный блок: item-list, локации, refreshItemList, locDD
---   #6 Рефакторинг UI-хелперов: единый стиль, меньше дублирования
+-- Kaisar Lite v59.1 — full (bugfix over v59.0 + Q-TP spawn + redesigned UI)
+-- CHANGELOG over v59.0:
+--   #1 _d() XOR-декодер: добавлен fallback на Luau bitwise оператор ~
+--      (если bit32 отсутствует/урезан в песочнице — раньше был "attempt to call nil value")
+--   #2 RE-INJECT GUARD: включён ключ __KAISAR_V590 + типовая проверка методов
+--      (раньше повторный запуск не чистил v59.0)
+--   #3 Удалён continue в grabAndVerify (часть сборок Luau его не парсит → loadstring = nil)
+--   #4 Удалены continue в autoFarmLoop (три места, та же причина)
+--   #5 installOneShotHook: pcall вокруг hookmetamethod, pcall вокруг getnamecallmethod,
+--      проверка type(hooked) == "function" перед вызовом оригинала
+--   #6 _G.__KAISAR_V590 инициализация защищена от двойного запуска
+-- Q-TP на спавн (клавиша Q) и переработанный UI сохранены из v59.0
 
 -- ═══════════ RE-INJECT GUARD ═══════════
-for _, key in ipairs({ "__KAISAR_V583", "__KAISAR_V582", "__KAISAR_V581", "__KAISAR_V580", "__KAISAR_V570" }) do
-    if _G[key] then
-        local prev = _G[key]
-        if prev._cleanup then pcall(prev._cleanup) end
-        for _, c in pairs(prev._conns or {}) do pcall(function() c:Disconnect() end) end
-        if prev._gui then pcall(function() prev._gui:Destroy() end) end
+for _, key in ipairs({
+    "__KAISAR_V590", "__KAISAR_V583", "__KAISAR_V582",
+    "__KAISAR_V581", "__KAISAR_V580", "__KAISAR_V570",
+}) do
+    local prev = _G[key]
+    if type(prev) == "table" then
+        if type(prev._cleanup) == "function" then pcall(prev._cleanup) end
+        if type(prev._conns) == "table" then
+            for _, c in pairs(prev._conns) do
+                if c and c.Disconnect then pcall(function() c:Disconnect() end) end
+            end
+        end
+        if prev._gui and prev._gui.Destroy then
+            pcall(function() prev._gui:Destroy() end)
+        end
         if prev._afkThread then pcall(function() task.cancel(prev._afkThread) end) end
         if prev._autoFarmThread then pcall(function() task.cancel(prev._autoFarmThread) end) end
         if prev._scanThread then pcall(function() task.cancel(prev._scanThread) end) end
         if prev._charWatchdog then pcall(function() task.cancel(prev._charWatchdog) end) end
         prev._charWatchdogRun = false
+        if _G.__KAISAR_ONESHOT_HOOK_INSTALLED then
+            _G.__KAISAR_ONESHOT_ACTIVE = false
+        end
     end
 end
 
@@ -40,7 +55,21 @@ local LP = Players.LocalPlayer
 local function _d(s, k)
     k = k or 0x5A
     local t = {}
-    for i = 1, #s do t[i] = string.char(bit32.bxor(string.byte(s, i), k)) end
+    -- FIX #1: bit32 может отсутствовать или быть урезан в песочнице экзекутора
+    local hasBit32 = false
+    if type(bit32) == "table" and type(bit32.bxor) == "function" then
+        hasBit32 = true
+    end
+    for i = 1, #s do
+        local b = string.byte(s, i)
+        local x
+        if hasBit32 then
+            x = bit32.bxor(b, k)
+        else
+            x = b ~ k
+        end
+        t[i] = string.char(x)
+    end
     return table.concat(t)
 end
 local GUI_NAME = _d("\17\59\51\41\59\40\22\51\46\63")
@@ -93,10 +122,16 @@ local S = {
     Debug=false,
     AutoFarm={on=false, mode="all", delay=0.15, thread=nil, failed={}},
     _itemRows = {},
-    -- NEW: hotkeys
     Hotkeys={QTPSpawn=true, QTPSpawnCooldown=0.5, lastQTP=0},
 }
 
+-- FIX #6: страховка от двойного запуска перед перезаписью
+if _G.__KAISAR_V590 then
+    pcall(function() _G.__KAISAR_V590._charWatchdogRun = false end)
+    if type(_G.__KAISAR_V590._charWatchdog) == "number" then
+        pcall(function() task.cancel(_G.__KAISAR_V590._charWatchdog) end)
+    end
+end
 _G.__KAISAR_V590 = {
     _conns = S._conns, _gui = nil, _afkThread = nil, _autoFarmThread = nil,
     _scanThread = nil, _cleanup = nil, _charWatchdog = nil, _charWatchdogRun = true,
@@ -145,7 +180,7 @@ local API = {
     Drawing = (type(Drawing) == "table" and type(Drawing.new) == "function"),
 }
 
--- ═══════════ COLORS (REDESIGN) ═══════════
+-- ═══════════ COLORS ═══════════
 local C = {
     bg=Color3.fromRGB(11,13,18), bgDeep=Color3.fromRGB(6,7,10), card=Color3.fromRGB(20,24,32),
     card2=Color3.fromRGB(28,34,46), hover=Color3.fromRGB(40,50,66),
@@ -190,12 +225,6 @@ end
 local function fmtDist(d)
     if d >= 1000 then return ("%.1fкм"):format(d/1000) end
     return ("%.0fм"):format(d)
-end
-local function fmtNum(n)
-    if n >= 1e9 then return ("%.1fB"):format(n/1e9) end
-    if n >= 1e6 then return ("%.1fM"):format(n/1e6) end
-    if n >= 1e3 then return ("%.1fK"):format(n/1e3) end
-    return tostring(n)
 end
 
 -- ═══════════ CHAR HELPERS ═══════════
@@ -857,7 +886,7 @@ local function stopSpectate()
     end
 end
 
--- ═══════════ ONE SHOT v2 ═══════════
+-- ═══════════ ONE SHOT v2 — FIX #5 ═══════════
 _G.__KAISAR_ONESHOT_ACTIVE = false
 
 local function installOneShotHook()
@@ -867,21 +896,57 @@ local function installOneShotHook()
         return
     end
     _G.__KAISAR_ONESHOT_HOOK_INSTALLED = true
-    local old
-    old = hookmetamethod(game, "__namecall", function(self, ...)
-        if _G.__KAISAR_ONESHOT_ACTIVE and getnamecallmethod() == "TakeDamage" then
-            local okA, isHum = pcall(function() return self:IsA("Humanoid") end)
-            if okA and isHum then
-                local okB, player = pcall(function() return Players:GetPlayerFromCharacter(self.Parent) end)
-                if okB and not player then
-                    local mh = self.MaxHealth or 100
-                    local dmg = (type(mh) == "number" and mh < 1e15) and (mh * 1000 + 1e6) or 1e9
-                    return old(self, dmg)
+
+    local hooked
+    local okH, errH = pcall(function()
+        hooked = hookmetamethod(game, "__namecall", function(self, ...)
+            -- Всегда пропускаем оригинал, если:
+            --  - фича выключена
+            --  - хук ещё не получил оригинал (гонка при установке)
+            --  - метод не TakeDamage
+            --  - цель — не Humanoid или принадлежит игроку
+            local function pass()
+                if type(hooked) == "function" then
+                    return hooked(self, ...)
                 end
             end
-        end
-        return old(self, ...)
+
+            if not _G.__KAISAR_ONESHOT_ACTIVE then
+                return pass()
+            end
+
+            local method
+            local okM = pcall(function() method = getnamecallmethod() end)
+            if not okM or method ~= "TakeDamage" then
+                return pass()
+            end
+
+            local okA, isHum = pcall(function() return self:IsA("Humanoid") end)
+            if not (okA and isHum) then
+                return pass()
+            end
+
+            local okB, player = pcall(function()
+                return Players:GetPlayerFromCharacter(self.Parent)
+            end)
+            if okB and player then
+                return pass() -- игроков не бьём
+            end
+
+            local mh = self.MaxHealth or 100
+            local dmg = (type(mh) == "number" and mh < 1e15) and (mh * 1000 + 1e6) or 1e9
+
+            if type(hooked) == "function" then
+                return hooked(self, dmg)
+            end
+        end)
     end)
+
+    if not okH or type(hooked) ~= "function" then
+        _G.__KAISAR_ONESHOT_HOOK_INSTALLED = false
+        S._lastEventText = "OneShot: hook не установлен: " .. tostring(errH or "?")
+        return
+    end
 end
 
 local _oneShotLast = 0
@@ -1215,7 +1280,7 @@ local function forceTPSpawn(silent, isGrab, channel)
     return true
 end
 
--- ═══════════ NEW: Q-TP HOTKEY ═══════════
+-- ═══════════ Q-TP HOTKEY ═══════════
 local function doQTPSpawn()
     if not S.Hotkeys.QTPSpawn then return end
     local now = tick()
@@ -1360,7 +1425,7 @@ local function scanAllProgressive(onProgress)
     return found
 end
 
--- ═══════════ GRAB + VERIFY ═══════════
+-- ═══════════ GRAB + VERIFY — FIX #3 (без continue) ═══════════
 local function grabAndVerify(o, holdBarFrame, holdBarFill)
     if not o or not o.Parent then return false, "пропал" end
     if not isAlive() then return false, "мёртв" end
@@ -1395,68 +1460,70 @@ local function grabAndVerify(o, holdBarFrame, holdBarFill)
 
     if #prompts > 0 then
         for _, prompt in ipairs(prompts) do
-            if not prompt.Parent or not prompt.Enabled then continue end
-            local target = prompt.Parent
-            if not target:IsA("BasePart") then
-                target = o:IsA("BasePart") and o or o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart")
-            end
-            if target and target:IsA("BasePart") then
-                local root = getRoot()
-                if root then
-                    local maxAct = prompt.MaxActivationDistance or 10
-                    local yOff = maxAct < 3 and 0.5 or 1.5
-                    spcall(function()
-                        root.CFrame = CFrame.new(target.Position + Vector3.new(0, yOff, 0))
-                        root.AssemblyLinearVelocity = Vector3.zero
-                        root.AssemblyAngularVelocity = Vector3.zero
-                    end)
-                    task.wait(0.08)
+            -- FIX #3: было "if not ... then continue end" — заменено вложенным if
+            if prompt.Parent and prompt.Enabled then
+                local target = prompt.Parent
+                if not target:IsA("BasePart") then
+                    target = o:IsA("BasePart") and o or o.PrimaryPart or o:FindFirstChildWhichIsA("BasePart")
                 end
-            end
-
-            local holdDur = math.clamp(prompt.HoldDuration or 0.5, 0.1, 15)
-            S.ScanStats.grabHoldDuration = holdDur
-            local activated = false
-            local fired = false
-
-            if API.fireproximityprompt then
-                local okFire = spcall(function() fireproximityprompt(prompt) end)
-                if okFire then
-                    fired = true
-                    task.wait(0.3)
-                    if not prompt.Parent or not prompt.Enabled then
-                        activated = true
-                        tpBackIfPossible("grab-prompt")
+                if target and target:IsA("BasePart") then
+                    local root = getRoot()
+                    if root then
+                        local maxAct = prompt.MaxActivationDistance or 10
+                        local yOff = maxAct < 3 and 0.5 or 1.5
+                        spcall(function()
+                            root.CFrame = CFrame.new(target.Position + Vector3.new(0, yOff, 0))
+                            root.AssemblyLinearVelocity = Vector3.zero
+                            root.AssemblyAngularVelocity = Vector3.zero
+                        end)
+                        task.wait(0.08)
                     end
                 end
-            end
 
-            if not activated and not fired and prompt.Parent and prompt.Enabled then
-                spcall(function() prompt:InputHoldBegin() end)
-                if holdBarFrame and holdBarFill then
-                    holdBarFrame.Visible = true; holdBarFill.Size = UDim2.new(0, 0, 1, 0)
-                end
-                local startT = tick()
-                local maxWait = holdDur + 0.5
-                while tick() - startT < maxWait do
-                    if not prompt.Parent or not prompt.Enabled then activated = true; break end
-                    local pct = math.min(1, (tick() - startT) / holdDur)
-                    if holdBarFill then spcall(function() holdBarFill.Size = UDim2.new(pct, 0, 1, 0) end) end
-                    task.wait(0.03)
-                end
-                spcall(function() prompt:InputHoldEnd() end)
-                if holdBarFrame then holdBarFrame.Visible = false end
-                task.wait(0.15)
-                if activated then tpBackIfPossible("grab-hold"); break end
-            end
+                local holdDur = math.clamp(prompt.HoldDuration or 0.5, 0.1, 15)
+                S.ScanStats.grabHoldDuration = holdDur
+                local activated = false
+                local fired = false
 
-            if activated or fired then
-                if not activated then
-                    activated = true
-                    tpBackIfPossible("grab-prompt-fired")
+                if API.fireproximityprompt then
+                    local okFire = spcall(function() fireproximityprompt(prompt) end)
+                    if okFire then
+                        fired = true
+                        task.wait(0.3)
+                        if not prompt.Parent or not prompt.Enabled then
+                            activated = true
+                            tpBackIfPossible("grab-prompt")
+                        end
+                    end
                 end
-                S.Prof.grabMs = S.Prof.grabMs * 0.9 + (tick() - t0) * 1000 * 0.1
-                return true, "prompt"
+
+                if not activated and not fired and prompt.Parent and prompt.Enabled then
+                    spcall(function() prompt:InputHoldBegin() end)
+                    if holdBarFrame and holdBarFill then
+                        holdBarFrame.Visible = true; holdBarFill.Size = UDim2.new(0, 0, 1, 0)
+                    end
+                    local startT = tick()
+                    local maxWait = holdDur + 0.5
+                    while tick() - startT < maxWait do
+                        if not prompt.Parent or not prompt.Enabled then activated = true; break end
+                        local pct = math.min(1, (tick() - startT) / holdDur)
+                        if holdBarFill then spcall(function() holdBarFill.Size = UDim2.new(pct, 0, 1, 0) end) end
+                        task.wait(0.03)
+                    end
+                    spcall(function() prompt:InputHoldEnd() end)
+                    if holdBarFrame then holdBarFrame.Visible = false end
+                    task.wait(0.15)
+                    if activated then tpBackIfPossible("grab-hold"); break end
+                end
+
+                if activated or fired then
+                    if not activated then
+                        activated = true
+                        tpBackIfPossible("grab-prompt-fired")
+                    end
+                    S.Prof.grabMs = S.Prof.grabMs * 0.9 + (tick() - t0) * 1000 * 0.1
+                    return true, "prompt"
+                end
             end
         end
     end
@@ -1541,7 +1608,7 @@ local function stealOne(item, holdBarFrame, holdBarFill)
     return false, why or "провал"
 end
 
--- ═══════════ AUTOFARM v2 ═══════════
+-- ═══════════ AUTOFARM v2 — FIX #4 (без continue) ═══════════
 local AUTOFARM_MAX_RETRIES = 3
 local _afSaveTick = 0
 
@@ -1579,47 +1646,50 @@ local function autoFarmStats()
     return total, taken, failed
 end
 
+-- FIX #4: было четыре continue — переведено на вложенные if/else
 local function autoFarmLoop()
     S._lastEventText = "Автофарм: старт"
     while S.AutoFarm.on do
         if not isAlive() or not getRoot() then
-            task.wait(0.5); continue
-        end
-
-        local target = pickAutofarmTarget()
-        if not target then
-            if S.ScanRunning then task.wait(0.3); continue end
-            local total, taken, failed = autoFarmStats()
-            if total > 0 and taken + failed >= total then
-                S.AutoFarm.failed = {}
-                S._lastEventText = "Автофарм: полный проход, сброс провалов"
-            end
-            S._lastEventText = "Автофарм: пересканирование..."
-            scanAllProgressive(nil)
-            if locDD then spcall(locDD.Refresh) end
-            if refreshItemList then spcall(refreshItemList) end
-            if S.ItemESP.on and refreshItemESP then spcall(refreshItemESP) end
-            task.wait(0.8)
-            continue
-        end
-
-        local okG, why = stealOne(target, nil, nil)
-        if okG then
-            S.AutoFarm.failed[target.key] = nil
-            local t, tk, fl = autoFarmStats()
-            S._lastEventText = ("Автофарм ✓ %s | %d/%d (✗%d)"):format(target.name, tk, t, fl)
+            task.wait(0.5)
         else
-            local cur = (S.AutoFarm.failed[target.key] or 0) + 1
-            S.AutoFarm.failed[target.key] = cur
-            S._lastEventText = ("Автофарм ✗ %s (%s) ×%d"):format(target.name, tostring(why), cur)
-        end
+            local target = pickAutofarmTarget()
+            if target then
+                local okG, why = stealOne(target, nil, nil)
+                if okG then
+                    S.AutoFarm.failed[target.key] = nil
+                    local t, tk, fl = autoFarmStats()
+                    S._lastEventText = ("Автофарм ✓ %s | %d/%d (✗%d)"):format(target.name, tk, t, fl)
+                else
+                    local cur = (S.AutoFarm.failed[target.key] or 0) + 1
+                    S.AutoFarm.failed[target.key] = cur
+                    S._lastEventText = ("Автофарм ✗ %s (%s) ×%d"):format(target.name, tostring(why), cur)
+                end
 
-        if tick() - _afSaveTick > 5 then
-            saveProg()
-            _afSaveTick = tick()
-        end
+                if tick() - _afSaveTick > 5 then
+                    saveProg()
+                    _afSaveTick = tick()
+                end
 
-        task.wait(S.AutoFarm.delay)
+                task.wait(S.AutoFarm.delay)
+            else
+                if S.ScanRunning then
+                    task.wait(0.3)
+                else
+                    local total, taken, failed = autoFarmStats()
+                    if total > 0 and taken + failed >= total then
+                        S.AutoFarm.failed = {}
+                        S._lastEventText = "Автофарм: полный проход, сброс провалов"
+                    end
+                    S._lastEventText = "Автофарм: пересканирование..."
+                    scanAllProgressive(nil)
+                    if locDD then spcall(locDD.Refresh) end
+                    if refreshItemList then spcall(refreshItemList) end
+                    if S.ItemESP.on and refreshItemESP then spcall(refreshItemESP) end
+                    task.wait(0.8)
+                end
+            end
+        end
     end
 end
 
@@ -1644,7 +1714,7 @@ local function stopAutoFarm()
     end
 end
 
--- ═══════════ UI BUILD (REDESIGNED) ═══════════
+-- ═══════════ UI BUILD ═══════════
 gui = Instance.new("ScreenGui")
 gui.Name = GUI_NAME
 gui.ResetOnSpawn = false
@@ -1844,7 +1914,7 @@ local function hideLoadOverlay()
     spcall(function() loadOverlay.Visible = false end)
 end
 
--- ═══════════ MAIN WINDOW (REDESIGN) ═══════════
+-- ═══════════ MAIN WINDOW ═══════════
 local WIN_W, WIN_H = 580, 860
 local COLL_W, COLL_H = 300, 54
 
@@ -1875,7 +1945,7 @@ mk("TextLabel", { Size = UDim2.new(0, 260, 0, 22), Position = UDim2.new(0, 64, 0
     Font = Enum.Font.GothamBlack, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
 local verBadge = mk("TextLabel", { Size = UDim2.new(0, 46, 0, 16), Position = UDim2.new(0, 130, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v59.0", TextColor3 = Color3.new(1,1,1),
+    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v59.1", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
 round(verBadge, 4)
 
@@ -2019,7 +2089,7 @@ do
     end))
 end
 
--- ═══════════ UI PRIMITIVES (REDESIGN) ═══════════
+-- ═══════════ UI PRIMITIVES ═══════════
 local function section(parent, txt, icon, order, col)
     local f = mk("Frame", { Size = UDim2.new(1,0,0,28), BackgroundColor3 = C.card2,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
@@ -2185,23 +2255,18 @@ local function cycleBtn(parent, label, options, initIdx, cb, order, height)
     return b, function() return options[idx], idx end, function(i) idx = i; render() end
 end
 
--- ═══════════ ITEM LIST + LOCATION FILTER (RECONSTRUCTED) ═══════════
+-- ═══════════ ITEM LIST + LOCATION FILTER ═══════════
 local ITEM_LIST_MAX = 200
 local _itemListFrame = nil
 
-local function kindLabel(k)
-    local ki = KIND_INFO[k]
-    return ki and (ki.icon .. " " .. ki.name) or k
-end
-
 local function itemPassesFilter(item)
     if S.ListFilter == "all" then
-        -- no filter
+        -- pass
     elseif S.ListFilter == "not_taken" then
         if S.Progress[item.key] then return false end
     elseif S.ListFilter == "taken" then
         if not S.Progress[item.key] then return false end
-    elseif S.ListFilter ~= "all" then
+    else
         if item.kind ~= S.ListFilter then return false end
     end
     if S.ListLocation ~= "all" then
@@ -2641,7 +2706,7 @@ do
 
     section(sf, "Прочее", "📌", nextOrder(), C.gold)
     local helpBadge = badge(sf, "Q — спавн  |  ЛКМ — ClickTP (если вкл)", C.text2, nextOrder(), 28)
-    local versionBadge = badge(sf, "Kaisar Lite v59.0 · SOLARA-friendly", C.dim, nextOrder(), 28)
+    local versionBadge = badge(sf, "Kaisar Lite v59.1 · SOLARA-friendly", C.dim, nextOrder(), 28)
 end
 
 -- ═══════════ INIT ═══════════
@@ -2664,7 +2729,7 @@ if S.CharScale.on then startCharScale() end
 if S.OneShot.on then startOneShot() end
 if S.AFK then startAFK() end
 
-print(PRINT_PREFIX .. " v59.0 loaded · Q-TP ready · redesigned UI")
+print(PRINT_PREFIX .. " v59.1 loaded · Q-TP ready · bugfixes applied")
 
 end)
 
