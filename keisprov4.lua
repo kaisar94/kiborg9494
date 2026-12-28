@@ -26,6 +26,8 @@
 --   - Настраиваемые хоткеи: спавн, TP к ближайшему предмету, рескан, автофарм, fly, скрыть окно
 --   - Точки (waypoints): сохранить текущую позицию, список, TP/удаление, хранятся в конфиге
 --   - Инкрементальный скан: новые объекты подхватываются через DescendantAdded без полного скана
+--   - Редизайн: тень окна, градиентная шапка, hover-подсветка, тосты, крупные радиусы и акценты
+--   - 4 темы (Aurora / Ember / Toxic / Mono), живое переключение в «Админ → Тема», хранится в конфиге
 
 -- ═══════════ RE-INJECT GUARD ═══════════
 for _, key in ipairs({ "__KAISAR_V583", "__KAISAR_V582", "__KAISAR_V581", "__KAISAR_V580", "__KAISAR_V570" }) do
@@ -109,7 +111,7 @@ local S = {
         locations=0},
     Prof={scanMs=0, tpMs=0, grabMs=0, tpCount=0, grabCount=0, lastScanAt=0},
     _conns={}, _lastEventText="",
-    Minimized=false, CompactUI=false, ActiveTab="farm",
+    Minimized=false, CompactUI=false, ActiveTab="farm", Theme="aurora",
     WinX=0, WinY=0, WinXSaved=false, WinYSaved=false,
     Debug=false,
     AutoFarm={on=false, mode="all", delay=0.15, thread=nil, failed={},
@@ -169,16 +171,111 @@ local API = {
     Drawing = (type(Drawing) == "table" and type(Drawing.new) == "function"),
 }
 
--- ═══════════ COLORS ═══════════
-local C = {
-    bg=Color3.fromRGB(13,16,22), bgDeep=Color3.fromRGB(7,9,13), card=Color3.fromRGB(22,27,36),
-    card2=Color3.fromRGB(30,37,50), hover=Color3.fromRGB(44,54,70),
-    accent=Color3.fromRGB(56,189,248), accent2=Color3.fromRGB(14,165,233), neon=Color3.fromRGB(103,232,249),
-    cyan=Color3.fromRGB(125,211,252), green=Color3.fromRGB(52,211,153), red=Color3.fromRGB(248,113,113),
-    gold=Color3.fromRGB(251,191,36), orange=Color3.fromRGB(251,146,60),
-    text=Color3.fromRGB(226,232,240), text2=Color3.fromRGB(148,163,184),
-    dim=Color3.fromRGB(100,116,139), border=Color3.fromRGB(45,55,72), border2=Color3.fromRGB(58,72,94),
+-- forward-декларации GUI (нужны раньше, чем создаётся окно)
+local gui, tpFlash, tpBurst
+
+-- ═══════════ THEMES ═══════════
+local THEME_KEYS = {"bg","bgDeep","card","card2","hover","accent","accent2","neon",
+    "cyan","green","red","gold","orange","text","text2","dim","border","border2"}
+local THEME_ORDER = {"aurora", "ember", "toxic", "mono"}
+local THEME_LABELS = { aurora = "Aurora", ember = "Ember", toxic = "Toxic", mono = "Mono" }
+local THEMES = {
+    aurora = {
+        bg=Color3.fromRGB(11,13,20), bgDeep=Color3.fromRGB(6,8,13), card=Color3.fromRGB(20,24,36),
+        card2=Color3.fromRGB(28,34,50), hover=Color3.fromRGB(42,52,74),
+        accent=Color3.fromRGB(99,102,241), accent2=Color3.fromRGB(56,189,248), neon=Color3.fromRGB(165,243,252),
+        cyan=Color3.fromRGB(125,211,252), green=Color3.fromRGB(52,211,153), red=Color3.fromRGB(248,113,113),
+        gold=Color3.fromRGB(251,191,36), orange=Color3.fromRGB(251,146,60),
+        text=Color3.fromRGB(232,238,248), text2=Color3.fromRGB(148,163,184),
+        dim=Color3.fromRGB(96,112,134), border=Color3.fromRGB(40,49,68), border2=Color3.fromRGB(56,70,96),
+    },
+    ember = {
+        bg=Color3.fromRGB(17,11,11), bgDeep=Color3.fromRGB(10,6,6), card=Color3.fromRGB(30,19,18),
+        card2=Color3.fromRGB(42,26,23), hover=Color3.fromRGB(64,39,33),
+        accent=Color3.fromRGB(251,113,58), accent2=Color3.fromRGB(239,68,68), neon=Color3.fromRGB(253,186,116),
+        cyan=Color3.fromRGB(252,165,120), green=Color3.fromRGB(74,222,128), red=Color3.fromRGB(248,113,113),
+        gold=Color3.fromRGB(253,224,71), orange=Color3.fromRGB(251,146,60),
+        text=Color3.fromRGB(248,240,235), text2=Color3.fromRGB(190,165,155),
+        dim=Color3.fromRGB(140,110,100), border=Color3.fromRGB(66,40,34), border2=Color3.fromRGB(92,58,48),
+    },
+    toxic = {
+        bg=Color3.fromRGB(8,14,11), bgDeep=Color3.fromRGB(4,8,6), card=Color3.fromRGB(16,26,21),
+        card2=Color3.fromRGB(24,38,30), hover=Color3.fromRGB(36,58,45),
+        accent=Color3.fromRGB(52,211,153), accent2=Color3.fromRGB(132,204,22), neon=Color3.fromRGB(163,230,53),
+        cyan=Color3.fromRGB(110,231,183), green=Color3.fromRGB(74,222,128), red=Color3.fromRGB(248,113,113),
+        gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
+        text=Color3.fromRGB(230,242,235), text2=Color3.fromRGB(148,170,158),
+        dim=Color3.fromRGB(96,120,106), border=Color3.fromRGB(38,56,46), border2=Color3.fromRGB(54,80,66),
+    },
+    mono = {
+        bg=Color3.fromRGB(12,12,13), bgDeep=Color3.fromRGB(7,7,8), card=Color3.fromRGB(22,22,24),
+        card2=Color3.fromRGB(32,32,35), hover=Color3.fromRGB(48,48,53),
+        accent=Color3.fromRGB(212,212,216), accent2=Color3.fromRGB(140,140,148), neon=Color3.fromRGB(244,244,245),
+        cyan=Color3.fromRGB(200,200,206), green=Color3.fromRGB(134,239,172), red=Color3.fromRGB(248,113,113),
+        gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
+        text=Color3.fromRGB(240,240,242), text2=Color3.fromRGB(165,165,173),
+        dim=Color3.fromRGB(110,110,118), border=Color3.fromRGB(46,46,50), border2=Color3.fromRGB(64,64,70),
+    },
 }
+
+-- ═══════════ COLORS ═══════════
+local C = {}
+local function copyTheme(name)
+    local t = THEMES[name] or THEMES.aurora
+    for _, k in ipairs(THEME_KEYS) do C[k] = t[k] end
+end
+copyTheme("aurora")
+
+-- Живая смена темы: перекрашивает уже созданные элементы по совпадению палитры
+local function applyTheme(name)
+    local nt = THEMES[name]
+    if not nt then return false end
+    local old = {}
+    for _, k in ipairs(THEME_KEYS) do old[k] = C[k] end
+    local function remap(col)
+        if typeof(col) ~= "Color3" then return nil end
+        for _, k in ipairs(THEME_KEYS) do
+            if old[k] == col then return nt[k] end
+        end
+        return nil
+    end
+    for _, k in ipairs(THEME_KEYS) do C[k] = nt[k] end
+    S.Theme = name
+    if gui then
+        for _, d in ipairs(gui:GetDescendants()) do
+            spcall(function()
+                if d:IsA("GuiObject") then
+                    local nc = remap(d.BackgroundColor3)
+                    if nc then d.BackgroundColor3 = nc end
+                    if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+                        local ntc = remap(d.TextColor3)
+                        if ntc then d.TextColor3 = ntc end
+                    end
+                    if d:IsA("TextBox") then
+                        local npc = remap(d.PlaceholderColor3)
+                        if npc then d.PlaceholderColor3 = npc end
+                    end
+                elseif d:IsA("UIStroke") then
+                    local nsc = remap(d.Color)
+                    if nsc then d.Color = nsc end
+                elseif d:IsA("UIGradient") then
+                    local seq = d.Color
+                    local kps = seq.Keypoints
+                    local changed = false
+                    local newKps = {}
+                    for i = 1, #kps do
+                        local kp = kps[i]
+                        local nc = remap(kp.Value)
+                        if nc then changed = true end
+                        newKps[i] = ColorSequenceKeypoint.new(kp.Time, nc or kp.Value)
+                    end
+                    if changed then d.Color = ColorSequence.new(newKps) end
+                end
+            end)
+        end
+    end
+    return true
+end
 
 -- ═══════════ UI HELPERS ═══════════
 local function mk(cls, props, parent)
@@ -210,6 +307,57 @@ local function gradTri(o, c1, c2, c3, rot)
 end
 local function tween(o, ti, props)
     local t = TweenSvc:Create(o, ti, props); t:Play(); return t
+end
+
+-- hover-подсветка: btn — что слушает мышь, target — что перекрашиваем
+local function addHover(btn, target, baseFn, hoverFn)
+    target = target or btn
+    local base = nil
+    btn.MouseEnter:Connect(function()
+        if not target or not target.Parent then return end
+        base = target.BackgroundColor3
+        local tgt = hoverFn and hoverFn() or base:Lerp(Color3.new(1, 1, 1), 0.10)
+        spcall(function() tween(target, TweenInfo.new(0.12), {BackgroundColor3 = tgt}) end)
+    end)
+    btn.MouseLeave:Connect(function()
+        if not target or not target.Parent then return end
+        local tgt = baseFn and baseFn() or base
+        if tgt then spcall(function() tween(target, TweenInfo.new(0.12), {BackgroundColor3 = tgt}) end) end
+    end)
+end
+
+-- всплывающее уведомление внизу экрана
+local toastFrame, toastLabel, toastStroke, toastToken = nil, nil, nil, 0
+local function toast(text, col)
+    spcall(function()
+        if not toastFrame or not toastFrame.Parent then
+            toastFrame = mk("Frame", {
+                Size = UDim2.new(0, 380, 0, 36), Position = UDim2.new(0.5, -190, 1, -120),
+                BackgroundColor3 = C.card2, BackgroundTransparency = 1, BorderSizePixel = 0,
+                ZIndex = 300, Visible = true,
+            }, gui)
+            round(toastFrame, 12)
+            toastStroke = stroke(toastFrame, C.accent, 1, 1)
+            toastLabel = mk("TextLabel", { Size = UDim2.new(1, -28, 1, 0), Position = UDim2.new(0, 14, 0, 0),
+                BackgroundTransparency = 1, Text = "", TextColor3 = C.text,
+                Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center,
+                TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 301 }, toastFrame)
+        end
+        toastToken = toastToken + 1
+        local my = toastToken
+        toastLabel.Text = tostring(text)
+        toastFrame.BackgroundColor3 = C.card2
+        if toastStroke then toastStroke.Color = col or C.accent end
+        tween(toastFrame, TweenInfo.new(0.18, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+            {BackgroundTransparency = 0.05, Position = UDim2.new(0.5, -190, 1, -140)})
+        if toastStroke then tween(toastStroke, TweenInfo.new(0.18), {Transparency = 0.25}) end
+        task.delay(2.2, function()
+            if toastToken == my and toastFrame and toastFrame.Parent then
+                tween(toastFrame, TweenInfo.new(0.25), {BackgroundTransparency = 1, Position = UDim2.new(0.5, -190, 1, -120)})
+                if toastStroke then tween(toastStroke, TweenInfo.new(0.25), {Transparency = 1}) end
+            end
+        end)
+    end)
 end
 local function fmtDist(d)
     if d >= 1000 then return ("%.1fкм"):format(d/1000) end
@@ -252,9 +400,6 @@ local function sound(id)
 end
 local SFX = { ok=12221967, fail=4612375236, tp=6895079853, spawn=9118823103 }
 
--- forward-декларации GUI (нужны раньше, чем создаётся окно)
-local gui, tpFlash, tpBurst
-
 -- ═══════════ CONFIG ═══════════
 local CFG = "kaisar_v583.json"
 local PROG = "kaisar_v583_progress.json"
@@ -275,7 +420,7 @@ local function cfgSer()
         CharScale={on=S.CharScale.on, val=S.CharScale.val},
         SpawnPos=S.SpawnPos and {X=S.SpawnPos.X, Y=S.SpawnPos.Y, Z=S.SpawnPos.Z} or nil,
         CompactUI=S.CompactUI, Debug=S.Debug, Minimized=S.Minimized, ActiveTab=S.ActiveTab,
-        TPMode=S.TPMode,
+        Theme=S.Theme, TPMode=S.TPMode,
         WinX=S.WinXSaved and S.WinX or nil, WinY=S.WinYSaved and S.WinY or nil,
         ListFilter=S.ListFilter, ListSort=S.ListSort, ListLocation=S.ListLocation,
         AutoFarm={on=S.AutoFarm.on, mode=S.AutoFarm.mode, delay=S.AutoFarm.delay,
@@ -320,6 +465,7 @@ local function cfgApply(c)
     S.CompactUI = c.CompactUI == true
     S.Minimized = c.Minimized == true
     if c.ActiveTab and c.ActiveTab ~= "" then S.ActiveTab = c.ActiveTab end
+    if type(c.Theme) == "string" and THEMES[c.Theme] then S.Theme = c.Theme end
     if c.TPMode == "instant" or c.TPMode == "run" or c.TPMode == "fly" then S.TPMode = c.TPMode end
     if type(c.WinX) == "number" and type(c.WinY) == "number" then
         S.WinX = c.WinX; S.WinY = c.WinY; S.WinXSaved = true; S.WinYSaved = true
@@ -375,6 +521,7 @@ local function clearProg()
     S.Progress = {}; saveProg()
 end
 loadCfg(); loadProg()
+copyTheme(S.Theme)
 if S.ScanRange < 1000 then S.ScanRange = 5e8 end
 
 -- ═══════════ KIND DETECT ═══════════
@@ -1949,7 +2096,7 @@ local loadCard = mk("Frame", {
     Size = UDim2.new(0, 380, 0, 230), Position = UDim2.new(0.5, -190, 0.5, -115),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, ZIndex = 201,
 }, loadOverlay)
-round(loadCard, 16); stroke(loadCard, C.accent, 2, 0)
+round(loadCard, 20); stroke(loadCard, C.accent, 1.5, 0.25); grad(loadCard, C.card, C.bg, 90)
 local loadIcon = mk("TextLabel", { Size = UDim2.new(0, 50, 0, 50), Position = UDim2.new(0, 20, 0, 24),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "🔍", TextColor3 = Color3.new(1,1,1),
     Font = Enum.Font.GothamBlack, TextSize = 26, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 203 }, loadCard)
@@ -2004,51 +2151,70 @@ local function hideLoadOverlay()
 end
 
 -- ═══════════ MAIN WINDOW ═══════════
-local WIN_W, WIN_H = 560, 820
-local COLL_W, COLL_H = 280, 56
+local WIN_W, WIN_H = 580, 850
+local COLL_W, COLL_H = 300, 64
 
 local winX = S.WinXSaved and S.WinX or 100
 local winY = S.WinYSaved and S.WinY or 100
+
+local shadow = mk("Frame", {
+    Size = UDim2.new(0, WIN_W, 0, WIN_H),
+    Position = UDim2.new(0, winX, 0, winY + 8),
+    BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.55, BorderSizePixel = 0, ZIndex = 0,
+}, gui)
+round(shadow, 18)
+
 local win = mk("Frame", {
     Size = UDim2.new(0, WIN_W, 0, WIN_H),
     Position = UDim2.new(0, winX, 0, winY),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 1,
 }, gui)
-round(win, 14); stroke(win, C.border, 1, 0.25)
+round(win, 16); stroke(win, C.border, 1, 0.15)
 
-local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 56), BackgroundColor3 = C.card,
+local function syncShadow(off)
+    if not shadow then return end
+    spcall(function()
+        shadow.Position = UDim2.new(win.Position.X.Scale, win.Position.X.Offset,
+            win.Position.Y.Scale, win.Position.Y.Offset + (off or 8))
+        shadow.Size = win.Size
+    end)
+end
+
+local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 64), BackgroundColor3 = C.card,
     BorderSizePixel = 0, ZIndex = 2 }, win)
-round(header, 14)
+round(header, 16)
+grad(header, C.card, C.bg, 90)
+
 local accentBar = mk("Frame", { Size = UDim2.new(1, -4, 0, 3), Position = UDim2.new(0, 2, 0, 0),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 5 }, header)
 round(accentBar, 2); gradTri(accentBar, C.accent, C.neon, C.accent2, 0)
 
-local logoF = mk("Frame", { Size = UDim2.new(0, 36, 0, 36), Position = UDim2.new(0, 12, 0, 10),
+local logoF = mk("Frame", { Size = UDim2.new(0, 40, 0, 40), Position = UDim2.new(0, 14, 0, 13),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 3 }, header)
-round(logoF, 10); gradTri(logoF, C.accent, C.neon, C.accent2, 135)
+round(logoF, 12); gradTri(logoF, C.accent, C.neon, C.accent2, 135)
+stroke(logoF, C.neon, 1, 0.55)
 mk("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "K",
-    TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 20, ZIndex = 4 }, logoF)
+    TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 22, ZIndex = 4 }, logoF)
 
-local titleL = mk("TextLabel", { Size = UDim2.new(0, 260, 0, 20), Position = UDim2.new(0, 58, 0, 8),
+local titleL = mk("TextLabel", { Size = UDim2.new(0, 260, 0, 22), Position = UDim2.new(0, 64, 0, 11),
     BackgroundTransparency = 1, Text = "KAISAR", TextColor3 = C.text,
-    Font = Enum.Font.GothamBlack, TextSize = 17, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
+    Font = Enum.Font.GothamBlack, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
-local verBadge = mk("TextLabel", { Size = UDim2.new(0, 42, 0, 14), Position = UDim2.new(0, 118, 0, 12),
-    BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "v58.3", TextColor3 = Color3.new(1,1,1),
-    Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, header)
-round(verBadge, 4)
+local verBadge = mk("TextLabel", { Size = UDim2.new(0, 130, 0, 12), Position = UDim2.new(0, 65, 0, 35),
+    BackgroundTransparency = 1, Text = "LITE  ·  v58.3", TextColor3 = C.accent,
+    Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
-local statusL = mk("TextLabel", { Size = UDim2.new(1, -80, 0, 20), Position = UDim2.new(0, 12, 0.5, -10),
-    BackgroundTransparency = 1, Text = "ожидание", TextColor3 = C.cyan,
+local statusL = mk("TextLabel", { Size = UDim2.new(1, -90, 0, 20), Position = UDim2.new(0, 16, 0.5, -10),
+    BackgroundTransparency = 1, Text = "ожидание", TextColor3 = C.accent,
     Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
     TextTruncate = Enum.TextTruncate.AtEnd, Visible = false, ZIndex = 3 }, header)
 
 local setMinimized
 local function mkHeaderBtn(text, x, cb)
-    local b = mk("TextButton", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(1, x, 0.5, -13),
+    local b = mk("TextButton", { Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, x, 0.5, -14),
         BackgroundColor3 = C.card2, BorderSizePixel = 0, Text = text, TextColor3 = C.text,
-        Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false, Active = true, ZIndex = 4 }, header)
-    round(b, 7); stroke(b, C.border, 1)
+        Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = false, Active = true, ZIndex = 4 }, header)
+    round(b, 9); stroke(b, C.border, 1, 0.4)
     b.MouseButton1Click:Connect(function() spcall(cb) end)
     return b
 end
@@ -2079,29 +2245,32 @@ local function cleanupAll()
 end
 _G.__KAISAR_V583._cleanup = cleanupAll
 
-local minBtn = mkHeaderBtn("−", -60, function() setMinimized(not S.Minimized) end)
-local closeBtn = mkHeaderBtn("✕", -30, function()
+local minBtn = mkHeaderBtn("−", -68, function() setMinimized(not S.Minimized) end)
+addHover(minBtn, minBtn, function() return C.card2 end, function() return C.hover end)
+local closeBtn = mkHeaderBtn("✕", -36, function()
     saveCfg(); saveProg(); cleanupAll(); gui:Destroy(); _G.__KAISAR_V583 = nil
 end)
 closeBtn.BackgroundColor3 = C.red
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+addHover(closeBtn, closeBtn, function() return C.red end, function() return C.red:Lerp(Color3.new(1,1,1), 0.18) end)
 
-local progBg = mk("Frame", { Size = UDim2.new(1, -20, 0, 4), Position = UDim2.new(0, 10, 0, 52),
+local progBg = mk("Frame", { Size = UDim2.new(1, -24, 0, 4), Position = UDim2.new(0, 12, 0, 58),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 3 }, header)
 round(progBg, 2)
 progressBar = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.green,
     BorderSizePixel = 0, ZIndex = 4 }, progBg)
-round(progressBar, 2); grad(progressBar, C.green, C.cyan, 0)
+round(progressBar, 2); gradTri(progressBar, C.green, C.cyan, C.accent, 0)
 
 -- ═══════════ TABS ═══════════
 local TAB_COUNT = 3
-local tabBar = mk("Frame", { Size = UDim2.new(1, -20, 0, 36), Position = UDim2.new(0, 10, 0, 64),
+local tabBar = mk("Frame", { Size = UDim2.new(1, -20, 0, 40), Position = UDim2.new(0, 10, 0, 76),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
-round(tabBar, 10); stroke(tabBar, C.border, 1, 0.4); pad(tabBar, 4)
+round(tabBar, 12); stroke(tabBar, C.border, 1, 0.5); pad(tabBar, 5)
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, tabBar)
+    Padding = UDim.new(0, 5), VerticalAlignment = Enum.VerticalAlignment.Center }, tabBar)
 
 local tabFrames, tabButtons = {}, {}
-local contentHost = mk("Frame", { Size = UDim2.new(1, -16, 1, -110), Position = UDim2.new(0, 8, 0, 106),
+local contentHost = mk("Frame", { Size = UDim2.new(1, -16, 1, -136), Position = UDim2.new(0, 8, 0, 126),
     BackgroundTransparency = 1, ZIndex = 2 }, win)
 
 local function makeScroll()
@@ -2119,19 +2288,32 @@ local function switchTab(name)
     for k, f in pairs(tabFrames) do f.Visible = (k == name) end
     for k, b in pairs(tabButtons) do
         spcall(function()
-            if k == name then tween(b, TweenInfo.new(0.2), {BackgroundColor3 = C.accent, TextColor3 = Color3.new(1,1,1)})
-            else tween(b, TweenInfo.new(0.2), {BackgroundColor3 = C.card2, TextColor3 = C.text2}) end
+            if k == name then
+                tween(b, TweenInfo.new(0.2), {BackgroundColor3 = C.accent, TextColor3 = Color3.new(1,1,1)})
+            else
+                tween(b, TweenInfo.new(0.2), {BackgroundColor3 = C.bgDeep, TextColor3 = C.text2})
+            end
         end)
     end
     saveCfg()
 end
 local function addTab(name, label, icon)
     local btn = mk("TextButton", { Size = UDim2.new(1/TAB_COUNT, -4, 1, 0),
-        BackgroundColor3 = C.card2, BorderSizePixel = 0,
-        Text = (icon or "").." "..label, TextColor3 = C.text2,
+        BackgroundColor3 = C.bgDeep, BorderSizePixel = 0,
+        Text = (icon or "").."  "..label, TextColor3 = C.text2,
         Font = Enum.Font.GothamBold, TextSize = 11, AutoButtonColor = false, Active = true, ZIndex = 3 }, tabBar)
-    round(btn, 6)
+    round(btn, 9)
     btn.MouseButton1Click:Connect(function() switchTab(name) end)
+    btn.MouseEnter:Connect(function()
+        if S.ActiveTab ~= name then
+            spcall(function() tween(btn, TweenInfo.new(0.12), {BackgroundColor3 = C.card, TextColor3 = C.text}) end)
+        end
+    end)
+    btn.MouseLeave:Connect(function()
+        if S.ActiveTab ~= name then
+            spcall(function() tween(btn, TweenInfo.new(0.12), {BackgroundColor3 = C.bgDeep, TextColor3 = C.text2}) end)
+        end
+    end)
     tabButtons[name] = btn
     local sf = makeScroll(); tabFrames[name] = sf
     return sf
@@ -2145,12 +2327,14 @@ setMinimized = function(v)
     S.Minimized = v; saveCfg()
     if v then
         tween(win, TweenInfo.new(0.25, Enum.EasingStyle.Quart), {Size = UDim2.new(0, COLL_W, 0, COLL_H)})
+        if shadow then tween(shadow, TweenInfo.new(0.25, Enum.EasingStyle.Quart), {Size = UDim2.new(0, COLL_W, 0, COLL_H)}) end
         contentHost.Visible = false; tabBar.Visible = false
         logoF.Visible = false; titleL.Visible = false; verBadge.Visible = false; progBg.Visible = false
         statusL.Visible = true; minBtn.Text = "+"
         statusL.Text = ("Kaisar · %d поз."):format(#S.Items)
     else
         tween(win, TweenInfo.new(0.25, Enum.EasingStyle.Quart), {Size = UDim2.new(0, WIN_W, 0, WIN_H)})
+        if shadow then tween(shadow, TweenInfo.new(0.25, Enum.EasingStyle.Quart), {Size = UDim2.new(0, WIN_W, 0, WIN_H)}) end
         contentHost.Visible = true; tabBar.Visible = true
         logoF.Visible = true; titleL.Visible = true; verBadge.Visible = true; progBg.Visible = true
         statusL.Visible = false; minBtn.Text = "−"
@@ -2176,47 +2360,56 @@ do
         if drag and i.UserInputType == Enum.UserInputType.MouseMovement then
             local d = i.Position - ds
             win.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
+            syncShadow(8)
         end
     end))
 end
 
 -- ═══════════ UI PRIMITIVES ═══════════
 local function section(parent, txt, icon, order, col)
-    local f = mk("Frame", { Size = UDim2.new(1,0,0,26), BackgroundColor3 = C.card2,
+    local f = mk("Frame", { Size = UDim2.new(1,0,0,30), BackgroundColor3 = C.card2,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(f, 8); stroke(f, C.border2, 1, 0.5)
-    local bar = mk("Frame", { Size = UDim2.new(0, 4, 0, 14), Position = UDim2.new(0, 10, 0.5, -7),
+    round(f, 10); stroke(f, C.border2, 1, 0.55)
+    grad(f, C.card2, C.card, 0)
+    local bar = mk("Frame", { Size = UDim2.new(0, 4, 0, 16), Position = UDim2.new(0, 11, 0.5, -8),
         BackgroundColor3 = col or C.accent, BorderSizePixel = 0, ZIndex = 4 }, f)
-    round(bar, 2); grad(bar, col or C.accent, C.cyan, 90)
-    mk("TextLabel", { Size = UDim2.new(1, -28, 1, 0), Position = UDim2.new(0, 22, 0, 0),
-        BackgroundTransparency = 1, Text = (icon and icon.."  " or "")..txt, TextColor3 = C.text,
+    round(bar, 2); grad(bar, col or C.accent, C.neon, 90)
+    mk("TextLabel", { Size = UDim2.new(1, -34, 1, 0), Position = UDim2.new(0, 24, 0, 0),
+        BackgroundTransparency = 1, Text = txt, TextColor3 = C.text,
         Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, f)
+    if icon then
+        mk("TextLabel", { Size = UDim2.new(0, 24, 1, 0), Position = UDim2.new(1, -28, 0, 0),
+            BackgroundTransparency = 1, Text = icon, TextColor3 = col or C.accent,
+            Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, f)
+    end
 end
 local function toggle(parent, label, init, cb, order)
-    local card = mk("Frame", { Size = UDim2.new(1,0,0,38), BackgroundColor3 = C.card,
+    local card = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(card, 8); stroke(card, C.border, 1, 0.3)
-    mk("TextLabel", { Size = UDim2.new(1,-72,1,0), Position = UDim2.new(0, 14, 0, 0),
+    round(card, 10); stroke(card, C.border, 1, 0.3)
+    mk("TextLabel", { Size = UDim2.new(1,-76,1,0), Position = UDim2.new(0, 16, 0, 0),
         BackgroundTransparency = 1, Text = label, TextColor3 = C.text,
-        Font = Enum.Font.GothamSemibold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, card)
-    local trackF = mk("Frame", { Size = UDim2.new(0, 42, 0, 22), Position = UDim2.new(1,-52,0.5,-11),
+        Font = Enum.Font.GothamSemibold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, card)
+    local trackF = mk("Frame", { Size = UDim2.new(0, 44, 0, 24), Position = UDim2.new(1,-58,0.5,-12),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 4 }, card)
-    round(trackF, 11); local trSt = stroke(trackF, C.border2, 1, 0.4)
-    local knob = mk("Frame", { Size = UDim2.new(0, 16, 0, 16), Position = UDim2.new(0, 3, 0.5, -8),
+    round(trackF, 12); local trSt = stroke(trackF, C.border2, 1, 0.5)
+    local knob = mk("Frame", { Size = UDim2.new(0, 18, 0, 18), Position = UDim2.new(0, 3, 0.5, -9),
         BackgroundColor3 = C.dim, BorderSizePixel = 0, ZIndex = 5 }, trackF)
-    round(knob, 8)
+    round(knob, 9)
     local click = mk("TextButton", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1,
         Text = "", Active = true, ZIndex = 6 }, card)
+    addHover(click, card, function() return C.card end, function() return C.card2 end)
     local st = { Value = init or false }
     local function render()
         if st.Value then
             tween(trackF, TweenInfo.new(0.18), {BackgroundColor3 = C.green})
-            tween(knob, TweenInfo.new(0.18), {Position = UDim2.new(1,-19,0.5,-8), BackgroundColor3 = Color3.new(1,1,1)})
-            spcall(function() tween(trSt, TweenInfo.new(0.18), {Color = C.green}) end)
+            tween(knob, TweenInfo.new(0.18), {Position = UDim2.new(1,-21,0.5,-9), BackgroundColor3 = Color3.new(1,1,1)})
+            spcall(function() tween(trSt, TweenInfo.new(0.18), {Color = C.green, Transparency = 0.2}) end)
         else
             tween(trackF, TweenInfo.new(0.18), {BackgroundColor3 = C.bgDeep})
-            tween(knob, TweenInfo.new(0.18), {Position = UDim2.new(0,3,0.5,-8), BackgroundColor3 = C.dim})
-            spcall(function() tween(trSt, TweenInfo.new(0.18), {Color = C.border2}) end)
+            tween(knob, TweenInfo.new(0.18), {Position = UDim2.new(0,3,0.5,-9), BackgroundColor3 = C.dim})
+            spcall(function() tween(trSt, TweenInfo.new(0.18), {Color = C.border2, Transparency = 0.5}) end)
         end
     end
     st.Set = function(v, fire)
@@ -2229,25 +2422,26 @@ end
 local slider_conn_seq = 0
 local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     decimals = decimals or 0
-    local card = mk("Frame", { Size = UDim2.new(1,0,0,46), BackgroundColor3 = C.card,
+    local card = mk("Frame", { Size = UDim2.new(1,0,0,48), BackgroundColor3 = C.card,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(card, 8); stroke(card, C.border, 1, 0.3)
-    mk("TextLabel", { Size = UDim2.new(1,-90,0,14), Position = UDim2.new(0, 14, 0, 4),
+    round(card, 10); stroke(card, C.border, 1, 0.3)
+    mk("TextLabel", { Size = UDim2.new(1,-96,0,14), Position = UDim2.new(0, 16, 0, 6),
         BackgroundTransparency = 1, Text = label, TextColor3 = C.text2,
-        Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, card)
-    local vlbl = mk("TextLabel", { Size = UDim2.new(0, 76, 0, 14), Position = UDim2.new(1,-90,0,4),
-        BackgroundTransparency = 1, Text = "", TextColor3 = C.cyan,
+        Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, card)
+    local vlbl = mk("TextLabel", { Size = UDim2.new(0, 76, 0, 14), Position = UDim2.new(1,-92,0,6),
+        BackgroundTransparency = 1, Text = "", TextColor3 = C.accent,
         Font = Enum.Font.GothamBlack, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 4 }, card)
-    local trackF = mk("Frame", { Size = UDim2.new(1,-28,0,5), Position = UDim2.new(0, 14, 0, 28),
+    local trackF = mk("Frame", { Size = UDim2.new(1,-32,0,6), Position = UDim2.new(0, 16, 0, 30),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 4 }, card)
-    round(trackF, 3)
+    round(trackF, 3); stroke(trackF, C.border, 1, 0.6)
     local fill = mk("Frame", { Size = UDim2.new(0,0,1,0), BackgroundColor3 = C.accent,
         BorderSizePixel = 0, ZIndex = 5 }, trackF)
     round(fill, 3); grad(fill, C.accent, C.cyan, 0)
-    local knob = mk("Frame", { Size = UDim2.new(0, 12, 0, 12), Position = UDim2.new(0,-6,0.5,-6),
+    local knob = mk("Frame", { Size = UDim2.new(0, 14, 0, 14), Position = UDim2.new(0,-7,0.5,-7),
         BackgroundColor3 = Color3.new(1,1,1), BorderSizePixel = 0, ZIndex = 6 }, trackF)
-    round(knob, 6)
-    local db = mk("TextButton", { Size = UDim2.new(1,20,1,24), Position = UDim2.new(0,-10,0,-9),
+    round(knob, 7)
+    local db = mk("TextButton", { Size = UDim2.new(1,22,1,26), Position = UDim2.new(0,-11,0,-10),
         BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 7 }, trackF)
     local st = { Value = def }
     local function fmt(v)
@@ -2257,13 +2451,13 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     local function setX(x, fire)
         local pct = math.clamp((x - trackF.AbsolutePosition.X) / math.max(trackF.AbsoluteSize.X, 1), 0, 1)
         local val = minv + (maxv - minv) * pct
-        st.Value = val; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-6,0.5,-6)
+        st.Value = val; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-7,0.5,-7)
         vlbl.Text = fmt(val); if fire ~= false then spcall(cb, val) end
     end
     local function setV(v, fire)
         v = math.clamp(v or def, minv, maxv)
         local pct = (v - minv) / (maxv - minv)
-        st.Value = v; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-6,0.5,-6)
+        st.Value = v; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-7,0.5,-7)
         vlbl.Text = fmt(v); if fire ~= false then spcall(cb, v) end
     end
     st.Set = setV; setV(def, false)
@@ -2282,36 +2476,47 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     return st
 end
 local function button(parent, label, color, cb, order, height)
-    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 34), BackgroundColor3 = C.card2,
-        BorderSizePixel = 0, Text = label, TextColor3 = C.text, Font = Enum.Font.GothamBold,
-        TextSize = 11, AutoButtonColor = false, Active = true, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(b, 8); stroke(b, C.border, 1, 0.3)
+    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 38), BackgroundColor3 = color or C.card2,
+        BorderSizePixel = 0, Text = label, TextColor3 = color and Color3.new(1,1,1) or C.text,
+        Font = Enum.Font.GothamBold, TextSize = 11, AutoButtonColor = false, Active = true,
+        LayoutOrder = order or 0, ZIndex = 3 }, parent)
+    round(b, 10)
     if color then
-        b.BackgroundColor3 = color; b.BackgroundTransparency = 0.85; b.TextColor3 = Color3.new(1,1,1)
-        local g = mk("Frame", { Size = UDim2.new(1,0,1,0), BackgroundColor3 = color,
-            BackgroundTransparency = 0.7, BorderSizePixel = 0, ZIndex = 2 }, b)
-        round(g, 8); grad(g, color, C.accent2, 0)
+        stroke(b, color, 1, 0.45)
+        addHover(b, b, nil, nil)
+    else
+        stroke(b, C.border, 1, 0.35)
+        addHover(b, b, function() return C.card2 end, function() return C.hover end)
     end
     b.MouseButton1Click:Connect(function() spcall(cb) end)
     return b
 end
 local function badge(parent, text, color, order, height)
-    local l = mk("TextLabel", { Size = UDim2.new(1,0,0,height or 24), BackgroundColor3 = C.bgDeep,
+    local l = mk("TextLabel", { Size = UDim2.new(1,0,0,height or 26), BackgroundColor3 = C.bgDeep,
         BorderSizePixel = 0, Text = text, TextColor3 = color or C.cyan,
         Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center,
-        LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(l, 7); stroke(l, color or C.cyan, 1, 0.5); pad(l, 4)
+        TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = order or 0, ZIndex = 3 }, parent)
+    round(l, 8); stroke(l, color or C.cyan, 1, 0.6); pad(l, 4)
     return l
 end
 local function mkInput(parent, placeholder, init, cb, order, height)
-    local wrap = mk("Frame", { Size = UDim2.new(1,0,0,height or 32), BackgroundColor3 = C.card,
+    local wrap = mk("Frame", { Size = UDim2.new(1,0,0,height or 36), BackgroundColor3 = C.card,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(wrap, 8); stroke(wrap, C.border, 1, 0.3)
-    local tb = mk("TextBox", { Size = UDim2.new(1,-16,1,0), Position = UDim2.new(0, 8, 0, 0),
+    round(wrap, 10); local wst = stroke(wrap, C.border, 1, 0.3)
+    mk("TextLabel", { Size = UDim2.new(0, 20, 1, 0), Position = UDim2.new(0, 10, 0, 0),
+        BackgroundTransparency = 1, Text = "🔍", TextColor3 = C.dim,
+        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, wrap)
+    local tb = mk("TextBox", { Size = UDim2.new(1,-42,1,0), Position = UDim2.new(0, 32, 0, 0),
         BackgroundTransparency = 1, Text = init or "", PlaceholderText = placeholder or "",
         PlaceholderColor3 = C.dim, TextColor3 = C.text,
         Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         ClearTextOnFocus = false, ZIndex = 4 }, wrap)
+    tb.Focused:Connect(function()
+        spcall(function() tween(wst, TweenInfo.new(0.12), {Color = C.accent, Transparency = 0.1}) end)
+    end)
+    tb.FocusLost:Connect(function()
+        spcall(function() tween(wst, TweenInfo.new(0.12), {Color = C.border, Transparency = 0.3}) end)
+    end)
     local deb = 0
     tb:GetPropertyChangedSignal("Text"):Connect(function()
         deb = deb + 1
@@ -2324,16 +2529,20 @@ local function mkInput(parent, placeholder, init, cb, order, height)
 end
 local function cycleBtn(parent, label, options, initIdx, cb, order, height)
     local idx = initIdx or 1
-    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 30), BackgroundColor3 = C.card,
+    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 34), BackgroundColor3 = C.card,
         BorderSizePixel = 0, Text = "", TextColor3 = C.text, Font = Enum.Font.GothamBold,
         TextSize = 11, AutoButtonColor = false, Active = true, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(b, 7); stroke(b, C.border, 1, 0.3)
-    local lbl = mk("TextLabel", { Size = UDim2.new(1,-20,1,0), Position = UDim2.new(0,10,0,0),
+    round(b, 10); stroke(b, C.border, 1, 0.35)
+    addHover(b, b, function() return C.card end, function() return C.card2 end)
+    local lbl = mk("TextLabel", { Size = UDim2.new(1,-40,1,0), Position = UDim2.new(0, 14, 0, 0),
         BackgroundTransparency = 1, Text = "", TextColor3 = C.text,
-        Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, b)
-    mk("TextLabel", { Size = UDim2.new(0,20,1,0), Position = UDim2.new(1,-20,0,0),
-        BackgroundTransparency = 1, Text = "▾", TextColor3 = C.accent,
-        Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, b)
+        Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, b)
+    local chev = mk("Frame", { Size = UDim2.new(0, 20, 0, 20), Position = UDim2.new(1, -28, 0.5, -10),
+        BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 4 }, b)
+    round(chev, 6)
+    mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "▾", TextColor3 = C.accent,
+        Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, chev)
     local function render()
         lbl.Text = label .. ": " .. tostring(options[idx])
     end
@@ -2388,7 +2597,8 @@ refreshItemList = function()
         count = count + 1
         local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.card,
             BorderSizePixel = 0, LayoutOrder = count, ZIndex = 3 }, itemListSF)
-        round(row, 6); stroke(row, C.border, 1, 0.3)
+        round(row, 8); stroke(row, C.border, 1, 0.3)
+        addHover(row, row, function() return C.card end, function() return C.card2 end)
         local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
         local taken = S.Progress[item.key] == true
         mk("TextLabel", { Size = UDim2.new(0, 24, 1, 0), Position = UDim2.new(0, 4, 0, 0),
@@ -2499,7 +2709,8 @@ local function refreshWaypointList()
         local wi = i
         local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.card,
             BorderSizePixel = 0, LayoutOrder = wi, ZIndex = 3 }, wpHost)
-        round(row, 6); stroke(row, C.border, 1, 0.3)
+        round(row, 8); stroke(row, C.border, 1, 0.3)
+        addHover(row, row, function() return C.card end, function() return C.card2 end)
         mk("TextLabel", { Size = UDim2.new(1, -100, 0, 14), Position = UDim2.new(0, 10, 0, 3),
             BackgroundTransparency = 1, Text = w.name, TextColor3 = C.text,
             Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
@@ -2752,7 +2963,26 @@ button(tabAdmin, "🧹 Сбросить прогресс", C.red, function()
     S._lastEventText = "Прогресс сброшен"
 end, 24)
 
-section(tabAdmin, "Хоткеи", "⌨", 25, C.neon)
+section(tabAdmin, "Тема", "🎨", 25, C.accent2)
+do
+    local themeOptions, themeValues = {}, {}
+    for _, id in ipairs(THEME_ORDER) do
+        table.insert(themeOptions, THEME_LABELS[id])
+        table.insert(themeValues, id)
+    end
+    local init = 1
+    for i, v in ipairs(themeValues) do if v == S.Theme then init = i end end
+    cycleBtn(tabAdmin, "Тема оформления", themeOptions, init, function(_, idx)
+        local id = themeValues[idx]
+        if applyTheme(id) then
+            saveCfg()
+            S._lastEventText = "Тема: " .. tostring(THEME_LABELS[id])
+            toast("Тема: " .. tostring(THEME_LABELS[id]), C.accent)
+        end
+    end, 26)
+end
+
+section(tabAdmin, "Хоткеи", "⌨", 27, C.neon)
 do
     local keyOptions = {"Q","E","R","T","F","G","H","X","Z","V","B","N","M","U","Y","C","K","L","P"}
     local function keyInit(cur)
@@ -2787,7 +3017,7 @@ do
                 tpSpawnBtn.Text = ("🏠 ТП на спавн (%s)"):format(key)
             end
             S._lastEventText = ("Хоткей «%s»: %s"):format(label, key)
-        end, 25 + i)
+        end, 27 + i)
         hkSetters[action] = setter
     end
 end
@@ -2830,6 +3060,7 @@ end, 10)
 
 -- ═══════════ ЖИВОЙ СТАТУС / UI TICK ═══════════
 local _uiTick = 0
+local _lastToastText = ""
 track("uiTick", RunService.Heartbeat:Connect(function()
     if tick() - _uiTick < 0.5 then return end
     _uiTick = tick()
@@ -2849,6 +3080,15 @@ track("uiTick", RunService.Heartbeat:Connect(function()
         if afFailBadge then afFailBadge.Text = ("провалено: %d"):format(failed) end
         if afStatusBadge then
             afStatusBadge.Text = (S._lastEventText ~= "" and S._lastEventText or "—")
+        end
+        -- тост при смене события (кроме спама автофарма)
+        if S._lastEventText ~= _lastToastText then
+            _lastToastText = S._lastEventText
+            if _lastToastText ~= ""
+               and not string.find(_lastToastText, "Автофарм ✓", 1, true)
+               and not string.find(_lastToastText, "Автофарм ✗", 1, true) then
+                toast(_lastToastText, C.accent)
+            end
         end
         if S.Inc.dirty and not S.ScanRunning then
             S.Inc.dirty = false
