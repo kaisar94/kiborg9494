@@ -27,7 +27,13 @@
 --   - Точки (waypoints): сохранить текущую позицию, список, TP/удаление, хранятся в конфиге
 --   - Инкрементальный скан: новые объекты подхватываются через DescendantAdded без полного скана
 --   - Редизайн: тень окна, градиентная шапка, hover-подсветка, тосты, крупные радиусы и акценты
---   - 4 темы (Aurora / Ember / Toxic / Mono), живое переключение в «Админ → Тема», хранится в конфиге
+--   - 5 тем (Nebula / Aurora / Ember / Toxic / Mono), живое переключение в «Админ → Тема», хранится в конфиге
+--   - Компактный UI: окно 480×660, шапка 52px, таб-бар 30px, примитивы 24–36px, строки списков 28–30px
+--   - Тема по умолчанию — Nebula (индиго + фиолет/фуксия), у всех палитр поднят контраст текста и границ
+--   - Сканер: обход дерева с пропуском поддеревьев (свой персонаж/рюкзак/чужие), дешёвый префильтр,
+--     дедуп по ключу, стоп-скан по повторному нажатию, очередь новых объектов во время скана
+--   - Сортировка списка: + «новые», + «невзятые», тип/локация с tie-break по дистанции, свежие дистанции
+--   - Автофарм: порядок обхода «дальние сначала» (по умолчанию) / «ближние сначала», бейдж текущей цели
 
 -- ═══════════ RE-INJECT GUARD ═══════════
 for _, key in ipairs({ "__KAISAR_V583", "__KAISAR_V582", "__KAISAR_V581", "__KAISAR_V580", "__KAISAR_V570" }) do
@@ -111,11 +117,11 @@ local S = {
         locations=0},
     Prof={scanMs=0, tpMs=0, grabMs=0, tpCount=0, grabCount=0, lastScanAt=0},
     _conns={}, _lastEventText="",
-    Minimized=false, CompactUI=false, ActiveTab="farm", Theme="aurora",
+    Minimized=false, CompactUI=false, ActiveTab="farm", Theme="nebula",
     WinX=0, WinY=0, WinXSaved=false, WinYSaved=false,
     Debug=false,
     AutoFarm={on=false, mode="all", delay=0.15, thread=nil, failed={},
-        returnSpawn=true, locationQueue=true},
+        returnSpawn=true, locationQueue=true, order="far", current=nil},
     Incremental=true, Inc={queue={}, scheduled=false, dirty=false},
     _uidSeq=0, _objIndex=setmetatable({}, {__mode="k"}), _keyIndex={},
     Waypoints={},
@@ -177,54 +183,64 @@ local gui, tpFlash, tpBurst
 -- ═══════════ THEMES ═══════════
 local THEME_KEYS = {"bg","bgDeep","card","card2","hover","accent","accent2","neon",
     "cyan","green","red","gold","orange","text","text2","dim","border","border2"}
-local THEME_ORDER = {"aurora", "ember", "toxic", "mono"}
-local THEME_LABELS = { aurora = "Aurora", ember = "Ember", toxic = "Toxic", mono = "Mono" }
+local THEME_ORDER = {"nebula", "aurora", "ember", "toxic", "mono"}
+local THEME_LABELS = { nebula = "Nebula", aurora = "Aurora", ember = "Ember", toxic = "Toxic", mono = "Mono" }
 local THEMES = {
+    -- Nebula (по умолчанию): глубокий индиго + фиолетово-фуксиевые акценты
+    nebula = {
+        bg=Color3.fromRGB(10,9,20), bgDeep=Color3.fromRGB(5,4,11), card=Color3.fromRGB(19,17,36),
+        card2=Color3.fromRGB(28,25,52), hover=Color3.fromRGB(45,40,82),
+        accent=Color3.fromRGB(139,92,246), accent2=Color3.fromRGB(236,72,153), neon=Color3.fromRGB(196,181,253),
+        cyan=Color3.fromRGB(34,211,238), green=Color3.fromRGB(52,211,153), red=Color3.fromRGB(251,113,133),
+        gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
+        text=Color3.fromRGB(242,244,255), text2=Color3.fromRGB(172,180,216),
+        dim=Color3.fromRGB(118,126,166), border=Color3.fromRGB(45,42,86), border2=Color3.fromRGB(70,65,124),
+    },
     aurora = {
-        bg=Color3.fromRGB(11,13,20), bgDeep=Color3.fromRGB(6,8,13), card=Color3.fromRGB(20,24,36),
-        card2=Color3.fromRGB(28,34,50), hover=Color3.fromRGB(42,52,74),
-        accent=Color3.fromRGB(99,102,241), accent2=Color3.fromRGB(56,189,248), neon=Color3.fromRGB(165,243,252),
-        cyan=Color3.fromRGB(125,211,252), green=Color3.fromRGB(52,211,153), red=Color3.fromRGB(248,113,113),
+        bg=Color3.fromRGB(8,14,22), bgDeep=Color3.fromRGB(4,8,14), card=Color3.fromRGB(15,24,36),
+        card2=Color3.fromRGB(22,35,52), hover=Color3.fromRGB(34,54,80),
+        accent=Color3.fromRGB(56,189,248), accent2=Color3.fromRGB(45,212,191), neon=Color3.fromRGB(125,211,252),
+        cyan=Color3.fromRGB(103,232,249), green=Color3.fromRGB(52,211,153), red=Color3.fromRGB(248,113,113),
         gold=Color3.fromRGB(251,191,36), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(232,238,248), text2=Color3.fromRGB(148,163,184),
-        dim=Color3.fromRGB(96,112,134), border=Color3.fromRGB(40,49,68), border2=Color3.fromRGB(56,70,96),
+        text=Color3.fromRGB(236,244,252), text2=Color3.fromRGB(156,178,202),
+        dim=Color3.fromRGB(102,126,150), border=Color3.fromRGB(34,52,76), border2=Color3.fromRGB(54,80,112),
     },
     ember = {
-        bg=Color3.fromRGB(17,11,11), bgDeep=Color3.fromRGB(10,6,6), card=Color3.fromRGB(30,19,18),
-        card2=Color3.fromRGB(42,26,23), hover=Color3.fromRGB(64,39,33),
-        accent=Color3.fromRGB(251,113,58), accent2=Color3.fromRGB(239,68,68), neon=Color3.fromRGB(253,186,116),
+        bg=Color3.fromRGB(17,11,10), bgDeep=Color3.fromRGB(10,6,5), card=Color3.fromRGB(30,19,17),
+        card2=Color3.fromRGB(43,27,23), hover=Color3.fromRGB(68,42,34),
+        accent=Color3.fromRGB(251,113,58), accent2=Color3.fromRGB(244,63,94), neon=Color3.fromRGB(253,186,116),
         cyan=Color3.fromRGB(252,165,120), green=Color3.fromRGB(74,222,128), red=Color3.fromRGB(248,113,113),
         gold=Color3.fromRGB(253,224,71), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(248,240,235), text2=Color3.fromRGB(190,165,155),
-        dim=Color3.fromRGB(140,110,100), border=Color3.fromRGB(66,40,34), border2=Color3.fromRGB(92,58,48),
+        text=Color3.fromRGB(250,242,236), text2=Color3.fromRGB(196,170,158),
+        dim=Color3.fromRGB(146,116,104), border=Color3.fromRGB(68,42,34), border2=Color3.fromRGB(98,62,50),
     },
     toxic = {
         bg=Color3.fromRGB(8,14,11), bgDeep=Color3.fromRGB(4,8,6), card=Color3.fromRGB(16,26,21),
-        card2=Color3.fromRGB(24,38,30), hover=Color3.fromRGB(36,58,45),
-        accent=Color3.fromRGB(52,211,153), accent2=Color3.fromRGB(132,204,22), neon=Color3.fromRGB(163,230,53),
+        card2=Color3.fromRGB(24,38,30), hover=Color3.fromRGB(38,62,48),
+        accent=Color3.fromRGB(52,211,153), accent2=Color3.fromRGB(163,230,53), neon=Color3.fromRGB(190,242,100),
         cyan=Color3.fromRGB(110,231,183), green=Color3.fromRGB(74,222,128), red=Color3.fromRGB(248,113,113),
         gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(230,242,235), text2=Color3.fromRGB(148,170,158),
-        dim=Color3.fromRGB(96,120,106), border=Color3.fromRGB(38,56,46), border2=Color3.fromRGB(54,80,66),
+        text=Color3.fromRGB(232,244,236), text2=Color3.fromRGB(152,176,162),
+        dim=Color3.fromRGB(102,126,112), border=Color3.fromRGB(38,58,46), border2=Color3.fromRGB(56,84,68),
     },
     mono = {
         bg=Color3.fromRGB(12,12,13), bgDeep=Color3.fromRGB(7,7,8), card=Color3.fromRGB(22,22,24),
-        card2=Color3.fromRGB(32,32,35), hover=Color3.fromRGB(48,48,53),
-        accent=Color3.fromRGB(212,212,216), accent2=Color3.fromRGB(140,140,148), neon=Color3.fromRGB(244,244,245),
-        cyan=Color3.fromRGB(200,200,206), green=Color3.fromRGB(134,239,172), red=Color3.fromRGB(248,113,113),
+        card2=Color3.fromRGB(32,32,35), hover=Color3.fromRGB(50,50,56),
+        accent=Color3.fromRGB(212,212,216), accent2=Color3.fromRGB(148,148,158), neon=Color3.fromRGB(244,244,245),
+        cyan=Color3.fromRGB(200,200,208), green=Color3.fromRGB(134,239,172), red=Color3.fromRGB(248,113,113),
         gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(240,240,242), text2=Color3.fromRGB(165,165,173),
-        dim=Color3.fromRGB(110,110,118), border=Color3.fromRGB(46,46,50), border2=Color3.fromRGB(64,64,70),
+        text=Color3.fromRGB(242,242,245), text2=Color3.fromRGB(168,168,178),
+        dim=Color3.fromRGB(116,116,126), border=Color3.fromRGB(48,48,54), border2=Color3.fromRGB(68,68,76),
     },
 }
 
 -- ═══════════ COLORS ═══════════
 local C = {}
 local function copyTheme(name)
-    local t = THEMES[name] or THEMES.aurora
+    local t = THEMES[name] or THEMES.nebula
     for _, k in ipairs(THEME_KEYS) do C[k] = t[k] end
 end
-copyTheme("aurora")
+copyTheme("nebula")
 
 -- Живая смена темы: перекрашивает уже созданные элементы по совпадению палитры
 local function applyTheme(name)
@@ -332,15 +348,15 @@ local function toast(text, col)
     spcall(function()
         if not toastFrame or not toastFrame.Parent then
             toastFrame = mk("Frame", {
-                Size = UDim2.new(0, 380, 0, 36), Position = UDim2.new(0.5, -190, 1, -120),
+                Size = UDim2.new(0, 320, 0, 28), Position = UDim2.new(0.5, -160, 1, -84),
                 BackgroundColor3 = C.card2, BackgroundTransparency = 1, BorderSizePixel = 0,
                 ZIndex = 300, Visible = true,
             }, gui)
-            round(toastFrame, 12)
+            round(toastFrame, 10)
             toastStroke = stroke(toastFrame, C.accent, 1, 1)
-            toastLabel = mk("TextLabel", { Size = UDim2.new(1, -28, 1, 0), Position = UDim2.new(0, 14, 0, 0),
+            toastLabel = mk("TextLabel", { Size = UDim2.new(1, -24, 1, 0), Position = UDim2.new(0, 12, 0, 0),
                 BackgroundTransparency = 1, Text = "", TextColor3 = C.text,
-                Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center,
+                Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Center,
                 TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 301 }, toastFrame)
         end
         toastToken = toastToken + 1
@@ -349,11 +365,11 @@ local function toast(text, col)
         toastFrame.BackgroundColor3 = C.card2
         if toastStroke then toastStroke.Color = col or C.accent end
         tween(toastFrame, TweenInfo.new(0.18, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-            {BackgroundTransparency = 0.05, Position = UDim2.new(0.5, -190, 1, -140)})
+            {BackgroundTransparency = 0.05, Position = UDim2.new(0.5, -160, 1, -100)})
         if toastStroke then tween(toastStroke, TweenInfo.new(0.18), {Transparency = 0.25}) end
         task.delay(2.2, function()
             if toastToken == my and toastFrame and toastFrame.Parent then
-                tween(toastFrame, TweenInfo.new(0.25), {BackgroundTransparency = 1, Position = UDim2.new(0.5, -190, 1, -120)})
+                tween(toastFrame, TweenInfo.new(0.25), {BackgroundTransparency = 1, Position = UDim2.new(0.5, -160, 1, -84)})
                 if toastStroke then tween(toastStroke, TweenInfo.new(0.25), {Transparency = 1}) end
             end
         end)
@@ -424,7 +440,8 @@ local function cfgSer()
         WinX=S.WinXSaved and S.WinX or nil, WinY=S.WinYSaved and S.WinY or nil,
         ListFilter=S.ListFilter, ListSort=S.ListSort, ListLocation=S.ListLocation,
         AutoFarm={on=S.AutoFarm.on, mode=S.AutoFarm.mode, delay=S.AutoFarm.delay,
-            returnSpawn=S.AutoFarm.returnSpawn, locationQueue=S.AutoFarm.locationQueue},
+            returnSpawn=S.AutoFarm.returnSpawn, locationQueue=S.AutoFarm.locationQueue,
+            order=S.AutoFarm.order},
         Incremental=S.Incremental,
         Hotkeys={spawn=S.Hotkeys.spawn, tpNearest=S.Hotkeys.tpNearest, rescan=S.Hotkeys.rescan,
             autoFarm=S.Hotkeys.autoFarm, fly=S.Hotkeys.fly, ui=S.Hotkeys.ui},
@@ -479,6 +496,9 @@ local function cfgApply(c)
         S.AutoFarm.delay = tonumber(c.AutoFarm.delay) or 0.15
         S.AutoFarm.returnSpawn = c.AutoFarm.returnSpawn ~= false
         S.AutoFarm.locationQueue = c.AutoFarm.locationQueue ~= false
+        if c.AutoFarm.order == "far" or c.AutoFarm.order == "near" then
+            S.AutoFarm.order = c.AutoFarm.order
+        end
     end
     S.Incremental = c.Incremental ~= false
     if type(c.Hotkeys) == "table" then
@@ -527,18 +547,18 @@ if S.ScanRange < 1000 then S.ScanRange = 5e8 end
 -- ═══════════ KIND DETECT ═══════════
 local KIND_INFO = {
     fruit={icon="🍎", color=Color3.fromRGB(251,191,36), name="Фрукты"},
-    egg={icon="🥚", color=Color3.fromRGB(253,224,71), name="Яйца"},
+    egg={icon="🥚", color=Color3.fromRGB(250,224,80), name="Яйца"},
     prompt={icon="🔘", color=Color3.fromRGB(56,189,248), name="Промпты"},
     click={icon="👆", color=Color3.fromRGB(125,211,252), name="Клики"},
     tool={icon="🛠", color=Color3.fromRGB(52,211,153), name="Инструменты"},
     touch={icon="👋", color=Color3.fromRGB(251,146,60), name="Касания"},
-    npc={icon="👤", color=Color3.fromRGB(248,113,113), name="НПС"},
-    location={icon="📍", color=Color3.fromRGB(14,165,233), name="Локации"},
+    npc={icon="👤", color=Color3.fromRGB(251,113,133), name="НПС"},
+    location={icon="📍", color=Color3.fromRGB(34,211,238), name="Локации"},
 }
 local PICKABLE_KINDS = {fruit=true, egg=true, prompt=true, click=true, tool=true, touch=true}
 local KIND_ORDER = {"all", "fruit", "egg", "prompt", "click", "tool", "touch", "npc", "location"}
 local LIST_FILTER_ORDER = {"all", "not_taken", "taken", "fruit", "egg", "prompt", "click", "tool", "touch", "npc", "location"}
-local LIST_SORT_ORDER = {"dist_asc", "dist_desc", "name_asc", "name_desc", "kind", "loc"}
+local LIST_SORT_ORDER = {"dist_asc", "dist_desc", "name_asc", "name_desc", "kind", "loc", "new", "untaken"}
 
 local KEYWORDS = {
     collectibles = {"coin","gem","crystal","orb","pickup","collect","loot","token",
@@ -1490,6 +1510,23 @@ local function rebuildItemIndex()
     S._keyIndex = ki
 end
 
+-- Дешёвый префильтр: полный detectKind вызываем только для того, что вообще может быть целью
+local function scanPrefilter(o)
+    local ok2, res = pcall(function()
+        if o:IsA("Model") or o:IsA("BasePart") or o:IsA("Tool") then return true end
+        local nm = o.Name
+        if isEggStr(nm) or isFruitStr(nm) then return true end
+        if S.DeepScan then
+            if matchKeywords(nm, KEYWORDS.collectibles) or matchKeywords(nm, KEYWORDS.weapons)
+               or matchKeywords(nm, KEYWORDS.health) or matchKeywords(nm, KEYWORDS.locations) then
+                return true
+            end
+        end
+        return false
+    end)
+    return ok2 and res == true
+end
+
 local function scanAllProgressive(onProgress)
     S.ScanAbort = false
     local t0 = tick()
@@ -1502,42 +1539,55 @@ local function scanAllProgressive(onProgress)
     kindCache = setmetatable({}, {__mode = "k"})
     locationCache = setmetatable({}, {__mode = "k"})
 
-    local candidates, seen = {}, {}
-    local desc_ok, desc = pcall(function() return WS:GetDescendants() end)
-    if desc_ok and desc then
-        for i, o in ipairs(desc) do
-            if not seen[o] then seen[o] = true; table.insert(candidates, o) end
-            if i % 200 == 0 then task.wait() end
+    -- поддеревья, которые незачем обходить: свой персонаж, рюкзак и чужие персонажи
+    local skipSet = {}
+    do
+        local myChar = LP.Character
+        if myChar then skipSet[myChar] = true end
+        local bp0 = getBP(); if bp0 then skipSet[bp0] = true end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LP and plr.Character then skipSet[plr.Character] = true end
+        end
+    end
+
+    -- 1) обход дерева вручную: пропускаем целые поддеревья и режем кандидатов префильтром
+    local candidates = {}
+    local stack = {WS}
+    local visited, lastYield = 0, 0
+    while #stack > 0 and not S.ScanAbort do
+        local node = table.remove(stack)
+        local okC, kids = pcall(function() return node:GetChildren() end)
+        if okC and kids then
+            for i = 1, #kids do
+                local ch = kids[i]
+                if not skipSet[ch] then
+                    stack[#stack + 1] = ch
+                    visited = visited + 1
+                    if scanPrefilter(ch) then candidates[#candidates + 1] = ch end
+                end
+            end
+        end
+        if visited - lastYield >= 1500 then
+            lastYield = visited
+            task.wait()
         end
     end
 
     local total = #candidates
     S.ScanStats.lastScanTotal = total
-    local found = 0
+    local found, dupes = 0, 0
     local uid = S._uidSeq or 0
-    local myChar = LP.Character
-    local bp = getBP()
-    local skipRoots = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LP and plr.Character then table.insert(skipRoots, plr.Character) end
-    end
+    local keySet = {}
 
     local locationSet = {}
     for i = 1, total do
         if S.ScanAbort then break end
-        if i % 200 == 0 then
-            myChar = LP.Character
+        if i % 250 == 0 then
             local r2 = getRoot()
             if r2 then myPos = r2.Position end
         end
         local o = candidates[i]
         spcall(function()
-            if o == WS then return end
-            if myChar and o:IsDescendantOf(myChar) then return end
-            if bp and o:IsDescendantOf(bp) then return end
-            for _, sr0 in ipairs(skipRoots) do
-                if o:IsDescendantOf(sr0) then return end
-            end
             local kind, action = detectKind(o)
             if not kind then return end
             if not PICKABLE_KINDS[kind] and kind ~= "npc" and kind ~= "location" then return end
@@ -1545,13 +1595,16 @@ local function scanAllProgressive(onProgress)
             if not p then return end
             local d = (p - myPos).Magnitude
             if d > S.ScanRange then return end
-            local loc = getLocation(o)
             local key
             if kind == "npc" then
                 key = o:GetFullName()
             else
                 key = o.Name.."_"..math.floor(p.X).."_"..math.floor(p.Y).."_"..math.floor(p.Z)
             end
+            -- дедуп по ключу: два объекта в одной точке с одним именем не создают дублей
+            if keySet[key] then dupes = dupes + 1; return end
+            keySet[key] = true
+            local loc = getLocation(o)
             uid = uid + 1
             table.insert(S.Items, {
                 uid=uid, obj=o, pos=p, dist=d, name=o.Name, key=key,
@@ -1563,7 +1616,7 @@ local function scanAllProgressive(onProgress)
             end
             locationSet[loc] = true
         end)
-        if i % 400 == 0 then
+        if i % 250 == 0 then
             S.ScanStats.lastScanProgress = i
             S.ScanStats.lastScanFound = found
             if onProgress then spcall(onProgress, i, total, found) end
@@ -1575,8 +1628,12 @@ local function scanAllProgressive(onProgress)
     for _ in pairs(locationSet) do locCount = locCount + 1 end
     S.ScanStats.locations = locCount
 
-    table.sort(S.Items, function(a, b) return a.dist < b.dist end)
-    S.ScanStats.objects = total
+    table.sort(S.Items, function(a, b)
+        if a.dist ~= b.dist then return a.dist < b.dist end
+        return a.uid < b.uid
+    end)
+    S.ScanStats.objects = visited
+    S.ScanStats.dupes = dupes
     S.ScanStats.found = found
     S.ScanStats.time = tick() - t0
     S.Prof.scanMs = S.ScanStats.time * 1000
@@ -1630,6 +1687,7 @@ end
 local function processIncQueue()
     local q = S.Inc.queue
     S.Inc.scheduled = false
+    if S.ScanRunning then return end -- копится в очереди, разберём после полного скана
     if #q == 0 then return end
     local n = 0
     while #q > 0 and n < 30 do
@@ -1644,11 +1702,12 @@ local function processIncQueue()
 end
 
 track("incScanAdded", WS.DescendantAdded:Connect(function(o)
-    if not S.Incremental or S.ScanRunning then return end
+    if not S.Incremental then return end
     local q = S.Inc.queue
     if #q >= 500 then return end
+    -- во время полного скана тоже копим в очередь, разберём сразу после него
     table.insert(q, o)
-    if not S.Inc.scheduled then
+    if not S.ScanRunning and not S.Inc.scheduled then
         S.Inc.scheduled = true
         task.delay(0.25, function() spcall(processIncQueue) end)
     end
@@ -1841,28 +1900,38 @@ local function pickAutofarmTarget()
     local myChar = LP.Character; if not myChar then return nil end
     local hrp = myChar:FindFirstChild("HumanoidRootPart"); if not hrp then return nil end
     local myPos = hrp.Position
-    local best, bestScore = nil, math.huge
     local mode = S.AutoFarm.mode
+    local farFirst = S.AutoFarm.order ~= "near" -- по умолчанию идём с самого дальнего
     local function eligible(item)
         if not (item.obj and item.obj.Parent) then return false end
         if S.Progress[item.key] or item.kind == "location" then return false end
         if (S.AutoFarm.failed[item.key] or 0) >= AUTOFARM_MAX_RETRIES then return false end
         return mode == "all" or mode == item.kind
     end
+    -- дистанция всегда считается от текущей позиции, а не от момента скана
+    local function scoreOf(item)
+        return (item.pos - myPos).Magnitude
+    end
+    local function better(sc, bestSc)
+        if farFirst then return sc > bestSc end
+        return sc < bestSc
+    end
+    local best, bestScore = nil, nil
     for _, item in ipairs(S.Items) do
         if eligible(item) then
-            local score = item.dist or ((item.pos - myPos).Magnitude)
-            if score < bestScore then best = item; bestScore = score end
+            local sc = scoreOf(item)
+            if not best or better(sc, bestScore) then best = item; bestScore = sc end
         end
     end
-    -- TSP-лайт: сначала добираем предметы той локации, в которой лежит ближайшая цель
-    if best and S.AutoFarm.locationQueue and best.location then
+    if not best then return nil end
+    -- TSP-лайт: добравшись до локации главной цели, вычищаем её целиком в том же порядке
+    if S.AutoFarm.locationQueue and best.location then
         local loc = best.location
-        local bestInLoc, bestInLocScore = nil, math.huge
+        local bestInLoc, bestInLocScore = nil, nil
         for _, item in ipairs(S.Items) do
             if item.location == loc and eligible(item) then
-                local score = item.dist or ((item.pos - myPos).Magnitude)
-                if score < bestInLocScore then bestInLoc = item; bestInLocScore = score end
+                local sc = scoreOf(item)
+                if not bestInLoc or better(sc, bestInLocScore) then bestInLoc = item; bestInLocScore = sc end
             end
         end
         if bestInLoc then return bestInLoc end
@@ -1908,6 +1977,15 @@ local function autoFarmLoop()
             continue
         end
 
+        do
+            local hrp = getRoot()
+            local curPos = hrp and hrp.Position
+            S.AutoFarm.current = {
+                name = target.name,
+                dist = curPos and (target.pos - curPos).Magnitude or target.dist or 0,
+                location = target.location,
+            }
+        end
         local okG, why = stealOne(target, nil, nil)
         if okG then
             S.AutoFarm.failed[target.key] = nil
@@ -1943,6 +2021,7 @@ end
 
 local function stopAutoFarm()
     S.AutoFarm.on = false
+    S.AutoFarm.current = nil
     if S.AutoFarm.thread then
         pcall(function() task.cancel(S.AutoFarm.thread) end)
         S.AutoFarm.thread = nil
@@ -2093,32 +2172,32 @@ local loadOverlay = mk("Frame", {
     BorderSizePixel = 0, ZIndex = 200, Visible = false,
 }, gui)
 local loadCard = mk("Frame", {
-    Size = UDim2.new(0, 380, 0, 230), Position = UDim2.new(0.5, -190, 0.5, -115),
+    Size = UDim2.new(0, 320, 0, 188), Position = UDim2.new(0.5, -160, 0.5, -94),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, ZIndex = 201,
 }, loadOverlay)
-round(loadCard, 20); stroke(loadCard, C.accent, 1.5, 0.25); grad(loadCard, C.card, C.bg, 90)
-local loadIcon = mk("TextLabel", { Size = UDim2.new(0, 50, 0, 50), Position = UDim2.new(0, 20, 0, 24),
+round(loadCard, 14); stroke(loadCard, C.accent, 1.5, 0.25); grad(loadCard, C.card, C.bg, 90)
+local loadIcon = mk("TextLabel", { Size = UDim2.new(0, 40, 0, 40), Position = UDim2.new(0, 16, 0, 18),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "🔍", TextColor3 = Color3.new(1,1,1),
-    Font = Enum.Font.GothamBlack, TextSize = 26, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 203 }, loadCard)
-round(loadIcon, 12); gradTri(loadIcon, C.accent, C.neon, C.accent2, 135)
-mk("TextLabel", { Size = UDim2.new(1, -90, 0, 26), Position = UDim2.new(0, 82, 0, 26),
+    Font = Enum.Font.GothamBlack, TextSize = 20, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 203 }, loadCard)
+round(loadIcon, 10); gradTri(loadIcon, C.accent, C.neon, C.accent2, 135)
+mk("TextLabel", { Size = UDim2.new(1, -80, 0, 22), Position = UDim2.new(0, 66, 0, 26),
     BackgroundTransparency = 1, Text = "Сканирование...", TextColor3 = C.text,
-    Font = Enum.Font.GothamBlack, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
-local loadProgBg = mk("Frame", { Size = UDim2.new(1, -40, 0, 10), Position = UDim2.new(0, 20, 0, 100),
+    Font = Enum.Font.GothamBlack, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
+local loadProgBg = mk("Frame", { Size = UDim2.new(1, -32, 0, 8), Position = UDim2.new(0, 16, 0, 76),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 203 }, loadCard)
-round(loadProgBg, 5)
+round(loadProgBg, 4)
 local loadProgFill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.green,
     BorderSizePixel = 0, ZIndex = 204 }, loadProgBg)
-round(loadProgFill, 5); gradTri(loadProgFill, C.green, C.cyan, C.accent, 0)
-local loadCount = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 20), Position = UDim2.new(0, 20, 0, 120),
+round(loadProgFill, 4); gradTri(loadProgFill, C.green, C.cyan, C.accent, 0)
+local loadCount = mk("TextLabel", { Size = UDim2.new(1, -32, 0, 16), Position = UDim2.new(0, 16, 0, 92),
     BackgroundTransparency = 1, Text = "0 / 0", TextColor3 = C.text,
-    Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
-local loadFound = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 20), Position = UDim2.new(0, 20, 0, 140),
+    Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
+local loadFound = mk("TextLabel", { Size = UDim2.new(1, -32, 0, 16), Position = UDim2.new(0, 16, 0, 110),
     BackgroundTransparency = 1, Text = "Найдено: 0", TextColor3 = C.gold,
-    Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
-local loadKindBreakdown = mk("TextLabel", { Size = UDim2.new(1, -40, 0, 18), Position = UDim2.new(0, 20, 0, 162),
+    Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
+local loadKindBreakdown = mk("TextLabel", { Size = UDim2.new(1, -32, 0, 16), Position = UDim2.new(0, 16, 0, 132),
     BackgroundTransparency = 1, Text = "", TextColor3 = C.cyan,
-    Font = Enum.Font.GothamMedium, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
+    Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
 
 local function showLoadOverlay()
     spcall(function()
@@ -2151,70 +2230,70 @@ local function hideLoadOverlay()
 end
 
 -- ═══════════ MAIN WINDOW ═══════════
-local WIN_W, WIN_H = 580, 850
-local COLL_W, COLL_H = 300, 64
+local WIN_W, WIN_H = 480, 660
+local COLL_W, COLL_H = 260, 50
 
 local winX = S.WinXSaved and S.WinX or 100
 local winY = S.WinYSaved and S.WinY or 100
 
 local shadow = mk("Frame", {
     Size = UDim2.new(0, WIN_W, 0, WIN_H),
-    Position = UDim2.new(0, winX, 0, winY + 8),
+    Position = UDim2.new(0, winX, 0, winY + 6),
     BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.55, BorderSizePixel = 0, ZIndex = 0,
 }, gui)
-round(shadow, 18)
+round(shadow, 14)
 
 local win = mk("Frame", {
     Size = UDim2.new(0, WIN_W, 0, WIN_H),
     Position = UDim2.new(0, winX, 0, winY),
     BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 1,
 }, gui)
-round(win, 16); stroke(win, C.border, 1, 0.15)
+round(win, 12); stroke(win, C.border, 1, 0.15)
 
 local function syncShadow(off)
     if not shadow then return end
     spcall(function()
         shadow.Position = UDim2.new(win.Position.X.Scale, win.Position.X.Offset,
-            win.Position.Y.Scale, win.Position.Y.Offset + (off or 8))
+            win.Position.Y.Scale, win.Position.Y.Offset + (off or 6))
         shadow.Size = win.Size
     end)
 end
 
-local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 64), BackgroundColor3 = C.card,
+local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = C.card,
     BorderSizePixel = 0, ZIndex = 2 }, win)
-round(header, 16)
+round(header, 12)
 grad(header, C.card, C.bg, 90)
 
-local accentBar = mk("Frame", { Size = UDim2.new(1, -4, 0, 3), Position = UDim2.new(0, 2, 0, 0),
+local accentBar = mk("Frame", { Size = UDim2.new(1, -4, 0, 2), Position = UDim2.new(0, 2, 0, 0),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 5 }, header)
-round(accentBar, 2); gradTri(accentBar, C.accent, C.neon, C.accent2, 0)
+round(accentBar, 1); gradTri(accentBar, C.accent, C.neon, C.accent2, 0)
 
-local logoF = mk("Frame", { Size = UDim2.new(0, 40, 0, 40), Position = UDim2.new(0, 14, 0, 13),
+local logoF = mk("Frame", { Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(0, 10, 0, 10),
     BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 3 }, header)
-round(logoF, 12); gradTri(logoF, C.accent, C.neon, C.accent2, 135)
+round(logoF, 9); gradTri(logoF, C.accent, C.neon, C.accent2, 135)
 stroke(logoF, C.neon, 1, 0.55)
 mk("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "K",
-    TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 22, ZIndex = 4 }, logoF)
+    TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 17, ZIndex = 4 }, logoF)
 
-local titleL = mk("TextLabel", { Size = UDim2.new(0, 260, 0, 22), Position = UDim2.new(0, 64, 0, 11),
+local titleL = mk("TextLabel", { Size = UDim2.new(0, 200, 0, 18), Position = UDim2.new(0, 48, 0, 7),
     BackgroundTransparency = 1, Text = "KAISAR", TextColor3 = C.text,
-    Font = Enum.Font.GothamBlack, TextSize = 18, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
+    Font = Enum.Font.GothamBlack, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
-local verBadge = mk("TextLabel", { Size = UDim2.new(0, 130, 0, 12), Position = UDim2.new(0, 65, 0, 35),
+local verBadge = mk("TextLabel", { Size = UDim2.new(0, 130, 0, 10), Position = UDim2.new(0, 49, 0, 26),
     BackgroundTransparency = 1, Text = "LITE  ·  v58.3", TextColor3 = C.accent,
-    Font = Enum.Font.GothamBold, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
+    Font = Enum.Font.GothamBold, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
-local statusL = mk("TextLabel", { Size = UDim2.new(1, -90, 0, 20), Position = UDim2.new(0, 16, 0.5, -10),
+local statusL = mk("TextLabel", { Size = UDim2.new(1, -74, 0, 18), Position = UDim2.new(0, 12, 0.5, -9),
     BackgroundTransparency = 1, Text = "ожидание", TextColor3 = C.accent,
-    Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+    Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
     TextTruncate = Enum.TextTruncate.AtEnd, Visible = false, ZIndex = 3 }, header)
 
 local setMinimized
 local function mkHeaderBtn(text, x, cb)
-    local b = mk("TextButton", { Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, x, 0.5, -14),
+    local b = mk("TextButton", { Size = UDim2.new(0, 24, 0, 24), Position = UDim2.new(1, x, 0.5, -12),
         BackgroundColor3 = C.card2, BorderSizePixel = 0, Text = text, TextColor3 = C.text,
-        Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = false, Active = true, ZIndex = 4 }, header)
-    round(b, 9); stroke(b, C.border, 1, 0.4)
+        Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false, Active = true, ZIndex = 4 }, header)
+    round(b, 8); stroke(b, C.border, 1, 0.4)
     b.MouseButton1Click:Connect(function() spcall(cb) end)
     return b
 end
@@ -2245,16 +2324,16 @@ local function cleanupAll()
 end
 _G.__KAISAR_V583._cleanup = cleanupAll
 
-local minBtn = mkHeaderBtn("−", -68, function() setMinimized(not S.Minimized) end)
+local minBtn = mkHeaderBtn("−", -58, function() setMinimized(not S.Minimized) end)
 addHover(minBtn, minBtn, function() return C.card2 end, function() return C.hover end)
-local closeBtn = mkHeaderBtn("✕", -36, function()
+local closeBtn = mkHeaderBtn("✕", -30, function()
     saveCfg(); saveProg(); cleanupAll(); gui:Destroy(); _G.__KAISAR_V583 = nil
 end)
 closeBtn.BackgroundColor3 = C.red
 closeBtn.TextColor3 = Color3.new(1, 1, 1)
 addHover(closeBtn, closeBtn, function() return C.red end, function() return C.red:Lerp(Color3.new(1,1,1), 0.18) end)
 
-local progBg = mk("Frame", { Size = UDim2.new(1, -24, 0, 4), Position = UDim2.new(0, 12, 0, 58),
+local progBg = mk("Frame", { Size = UDim2.new(1, -20, 0, 3), Position = UDim2.new(0, 10, 0, 47),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 3 }, header)
 round(progBg, 2)
 progressBar = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.green,
@@ -2263,14 +2342,14 @@ round(progressBar, 2); gradTri(progressBar, C.green, C.cyan, C.accent, 0)
 
 -- ═══════════ TABS ═══════════
 local TAB_COUNT = 3
-local tabBar = mk("Frame", { Size = UDim2.new(1, -20, 0, 40), Position = UDim2.new(0, 10, 0, 76),
+local tabBar = mk("Frame", { Size = UDim2.new(1, -16, 0, 30), Position = UDim2.new(0, 8, 0, 60),
     BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
-round(tabBar, 12); stroke(tabBar, C.border, 1, 0.5); pad(tabBar, 5)
+round(tabBar, 9); stroke(tabBar, C.border, 1, 0.5); pad(tabBar, 4)
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 5), VerticalAlignment = Enum.VerticalAlignment.Center }, tabBar)
+    Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, tabBar)
 
 local tabFrames, tabButtons = {}, {}
-local contentHost = mk("Frame", { Size = UDim2.new(1, -16, 1, -136), Position = UDim2.new(0, 8, 0, 126),
+local contentHost = mk("Frame", { Size = UDim2.new(1, -12, 1, -104), Position = UDim2.new(0, 6, 0, 96),
     BackgroundTransparency = 1, ZIndex = 2 }, win)
 
 local function makeScroll()
@@ -2278,7 +2357,7 @@ local function makeScroll()
         BorderSizePixel = 0, CanvasSize = UDim2.new(0,0,0,0), ScrollBarThickness = 3,
         ScrollBarImageColor3 = C.accent, ZIndex = 2, Visible = false }, contentHost)
     pcall(function() sf.AutomaticCanvasSize = Enum.AutomaticSize.Y end)
-    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, sf)
+    mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, sf)
     return sf
 end
 
@@ -2300,9 +2379,9 @@ end
 local function addTab(name, label, icon)
     local btn = mk("TextButton", { Size = UDim2.new(1/TAB_COUNT, -4, 1, 0),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0,
-        Text = (icon or "").."  "..label, TextColor3 = C.text2,
-        Font = Enum.Font.GothamBold, TextSize = 11, AutoButtonColor = false, Active = true, ZIndex = 3 }, tabBar)
-    round(btn, 9)
+        Text = (icon or "").." "..label, TextColor3 = C.text2,
+        Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true, ZIndex = 3 }, tabBar)
+    round(btn, 7)
     btn.MouseButton1Click:Connect(function() switchTab(name) end)
     btn.MouseEnter:Connect(function()
         if S.ActiveTab ~= name then
@@ -2360,43 +2439,43 @@ do
         if drag and i.UserInputType == Enum.UserInputType.MouseMovement then
             local d = i.Position - ds
             win.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
-            syncShadow(8)
+            syncShadow(6)
         end
     end))
 end
 
 -- ═══════════ UI PRIMITIVES ═══════════
 local function section(parent, txt, icon, order, col)
-    local f = mk("Frame", { Size = UDim2.new(1,0,0,30), BackgroundColor3 = C.card2,
+    local f = mk("Frame", { Size = UDim2.new(1,0,0,24), BackgroundColor3 = C.card2,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(f, 10); stroke(f, C.border2, 1, 0.55)
+    round(f, 7); stroke(f, C.border2, 1, 0.6)
     grad(f, C.card2, C.card, 0)
-    local bar = mk("Frame", { Size = UDim2.new(0, 4, 0, 16), Position = UDim2.new(0, 11, 0.5, -8),
+    local bar = mk("Frame", { Size = UDim2.new(0, 3, 0, 12), Position = UDim2.new(0, 8, 0.5, -6),
         BackgroundColor3 = col or C.accent, BorderSizePixel = 0, ZIndex = 4 }, f)
     round(bar, 2); grad(bar, col or C.accent, C.neon, 90)
-    mk("TextLabel", { Size = UDim2.new(1, -34, 1, 0), Position = UDim2.new(0, 24, 0, 0),
+    mk("TextLabel", { Size = UDim2.new(1, -50, 1, 0), Position = UDim2.new(0, 17, 0, 0),
         BackgroundTransparency = 1, Text = txt, TextColor3 = C.text,
-        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, f)
+        Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, f)
     if icon then
-        mk("TextLabel", { Size = UDim2.new(0, 24, 1, 0), Position = UDim2.new(1, -28, 0, 0),
+        mk("TextLabel", { Size = UDim2.new(0, 20, 1, 0), Position = UDim2.new(1, -24, 0, 0),
             BackgroundTransparency = 1, Text = icon, TextColor3 = col or C.accent,
-            Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, f)
+            Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, f)
     end
 end
 local function toggle(parent, label, init, cb, order)
-    local card = mk("Frame", { Size = UDim2.new(1,0,0,40), BackgroundColor3 = C.card,
+    local card = mk("Frame", { Size = UDim2.new(1,0,0,30), BackgroundColor3 = C.card,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(card, 10); stroke(card, C.border, 1, 0.3)
-    mk("TextLabel", { Size = UDim2.new(1,-76,1,0), Position = UDim2.new(0, 16, 0, 0),
+    round(card, 8); stroke(card, C.border, 1, 0.35)
+    mk("TextLabel", { Size = UDim2.new(1,-62,1,0), Position = UDim2.new(0, 12, 0, 0),
         BackgroundTransparency = 1, Text = label, TextColor3 = C.text,
-        Font = Enum.Font.GothamSemibold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+        Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
         TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, card)
-    local trackF = mk("Frame", { Size = UDim2.new(0, 44, 0, 24), Position = UDim2.new(1,-58,0.5,-12),
+    local trackF = mk("Frame", { Size = UDim2.new(0, 38, 0, 20), Position = UDim2.new(1,-48,0.5,-10),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 4 }, card)
-    round(trackF, 12); local trSt = stroke(trackF, C.border2, 1, 0.5)
-    local knob = mk("Frame", { Size = UDim2.new(0, 18, 0, 18), Position = UDim2.new(0, 3, 0.5, -9),
+    round(trackF, 10); local trSt = stroke(trackF, C.border2, 1, 0.5)
+    local knob = mk("Frame", { Size = UDim2.new(0, 15, 0, 15), Position = UDim2.new(0, 2, 0.5, -7),
         BackgroundColor3 = C.dim, BorderSizePixel = 0, ZIndex = 5 }, trackF)
-    round(knob, 9)
+    round(knob, 8)
     local click = mk("TextButton", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1,
         Text = "", Active = true, ZIndex = 6 }, card)
     addHover(click, card, function() return C.card end, function() return C.card2 end)
@@ -2404,11 +2483,11 @@ local function toggle(parent, label, init, cb, order)
     local function render()
         if st.Value then
             tween(trackF, TweenInfo.new(0.18), {BackgroundColor3 = C.green})
-            tween(knob, TweenInfo.new(0.18), {Position = UDim2.new(1,-21,0.5,-9), BackgroundColor3 = Color3.new(1,1,1)})
+            tween(knob, TweenInfo.new(0.18), {Position = UDim2.new(1,-17,0.5,-7), BackgroundColor3 = Color3.new(1,1,1)})
             spcall(function() tween(trSt, TweenInfo.new(0.18), {Color = C.green, Transparency = 0.2}) end)
         else
             tween(trackF, TweenInfo.new(0.18), {BackgroundColor3 = C.bgDeep})
-            tween(knob, TweenInfo.new(0.18), {Position = UDim2.new(0,3,0.5,-9), BackgroundColor3 = C.dim})
+            tween(knob, TweenInfo.new(0.18), {Position = UDim2.new(0,2,0.5,-7), BackgroundColor3 = C.dim})
             spcall(function() tween(trSt, TweenInfo.new(0.18), {Color = C.border2, Transparency = 0.5}) end)
         end
     end
@@ -2422,26 +2501,26 @@ end
 local slider_conn_seq = 0
 local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     decimals = decimals or 0
-    local card = mk("Frame", { Size = UDim2.new(1,0,0,48), BackgroundColor3 = C.card,
+    local card = mk("Frame", { Size = UDim2.new(1,0,0,36), BackgroundColor3 = C.card,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(card, 10); stroke(card, C.border, 1, 0.3)
-    mk("TextLabel", { Size = UDim2.new(1,-96,0,14), Position = UDim2.new(0, 16, 0, 6),
+    round(card, 8); stroke(card, C.border, 1, 0.35)
+    mk("TextLabel", { Size = UDim2.new(1,-88,0,12), Position = UDim2.new(0, 12, 0, 3),
         BackgroundTransparency = 1, Text = label, TextColor3 = C.text2,
-        Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
         TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, card)
-    local vlbl = mk("TextLabel", { Size = UDim2.new(0, 76, 0, 14), Position = UDim2.new(1,-92,0,6),
+    local vlbl = mk("TextLabel", { Size = UDim2.new(0, 70, 0, 12), Position = UDim2.new(1,-82,0,3),
         BackgroundTransparency = 1, Text = "", TextColor3 = C.accent,
-        Font = Enum.Font.GothamBlack, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 4 }, card)
-    local trackF = mk("Frame", { Size = UDim2.new(1,-32,0,6), Position = UDim2.new(0, 16, 0, 30),
+        Font = Enum.Font.GothamBlack, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 4 }, card)
+    local trackF = mk("Frame", { Size = UDim2.new(1,-24,0,5), Position = UDim2.new(0, 12, 0, 22),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 4 }, card)
     round(trackF, 3); stroke(trackF, C.border, 1, 0.6)
     local fill = mk("Frame", { Size = UDim2.new(0,0,1,0), BackgroundColor3 = C.accent,
         BorderSizePixel = 0, ZIndex = 5 }, trackF)
     round(fill, 3); grad(fill, C.accent, C.cyan, 0)
-    local knob = mk("Frame", { Size = UDim2.new(0, 14, 0, 14), Position = UDim2.new(0,-7,0.5,-7),
+    local knob = mk("Frame", { Size = UDim2.new(0, 12, 0, 12), Position = UDim2.new(0,-6,0.5,-6),
         BackgroundColor3 = Color3.new(1,1,1), BorderSizePixel = 0, ZIndex = 6 }, trackF)
-    round(knob, 7)
-    local db = mk("TextButton", { Size = UDim2.new(1,22,1,26), Position = UDim2.new(0,-11,0,-10),
+    round(knob, 6)
+    local db = mk("TextButton", { Size = UDim2.new(1,18,1,22), Position = UDim2.new(0,-9,0,-9),
         BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 7 }, trackF)
     local st = { Value = def }
     local function fmt(v)
@@ -2451,13 +2530,13 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     local function setX(x, fire)
         local pct = math.clamp((x - trackF.AbsolutePosition.X) / math.max(trackF.AbsoluteSize.X, 1), 0, 1)
         local val = minv + (maxv - minv) * pct
-        st.Value = val; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-7,0.5,-7)
+        st.Value = val; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-6,0.5,-6)
         vlbl.Text = fmt(val); if fire ~= false then spcall(cb, val) end
     end
     local function setV(v, fire)
         v = math.clamp(v or def, minv, maxv)
         local pct = (v - minv) / (maxv - minv)
-        st.Value = v; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-7,0.5,-7)
+        st.Value = v; fill.Size = UDim2.new(pct,0,1,0); knob.Position = UDim2.new(pct,-6,0.5,-6)
         vlbl.Text = fmt(v); if fire ~= false then spcall(cb, v) end
     end
     st.Set = setV; setV(def, false)
@@ -2476,11 +2555,11 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     return st
 end
 local function button(parent, label, color, cb, order, height)
-    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 38), BackgroundColor3 = color or C.card2,
+    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 30), BackgroundColor3 = color or C.card2,
         BorderSizePixel = 0, Text = label, TextColor3 = color and Color3.new(1,1,1) or C.text,
-        Font = Enum.Font.GothamBold, TextSize = 11, AutoButtonColor = false, Active = true,
+        Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true,
         LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(b, 10)
+    round(b, 8)
     if color then
         stroke(b, color, 1, 0.45)
         addHover(b, b, nil, nil)
@@ -2492,24 +2571,24 @@ local function button(parent, label, color, cb, order, height)
     return b
 end
 local function badge(parent, text, color, order, height)
-    local l = mk("TextLabel", { Size = UDim2.new(1,0,0,height or 26), BackgroundColor3 = C.bgDeep,
+    local l = mk("TextLabel", { Size = UDim2.new(1,0,0,height or 22), BackgroundColor3 = C.bgDeep,
         BorderSizePixel = 0, Text = text, TextColor3 = color or C.cyan,
-        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center,
+        Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Center,
         TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(l, 8); stroke(l, color or C.cyan, 1, 0.6); pad(l, 4)
+    round(l, 7); stroke(l, color or C.cyan, 1, 0.6); pad(l, 2)
     return l
 end
 local function mkInput(parent, placeholder, init, cb, order, height)
-    local wrap = mk("Frame", { Size = UDim2.new(1,0,0,height or 36), BackgroundColor3 = C.card,
+    local wrap = mk("Frame", { Size = UDim2.new(1,0,0,height or 30), BackgroundColor3 = C.card,
         BorderSizePixel = 0, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(wrap, 10); local wst = stroke(wrap, C.border, 1, 0.3)
-    mk("TextLabel", { Size = UDim2.new(0, 20, 1, 0), Position = UDim2.new(0, 10, 0, 0),
+    round(wrap, 8); local wst = stroke(wrap, C.border, 1, 0.35)
+    mk("TextLabel", { Size = UDim2.new(0, 18, 1, 0), Position = UDim2.new(0, 8, 0, 0),
         BackgroundTransparency = 1, Text = "🔍", TextColor3 = C.dim,
-        Font = Enum.Font.GothamBold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, wrap)
-    local tb = mk("TextBox", { Size = UDim2.new(1,-42,1,0), Position = UDim2.new(0, 32, 0, 0),
+        Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 4 }, wrap)
+    local tb = mk("TextBox", { Size = UDim2.new(1,-36,1,0), Position = UDim2.new(0, 26, 0, 0),
         BackgroundTransparency = 1, Text = init or "", PlaceholderText = placeholder or "",
         PlaceholderColor3 = C.dim, TextColor3 = C.text,
-        Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
         ClearTextOnFocus = false, ZIndex = 4 }, wrap)
     tb.Focused:Connect(function()
         spcall(function() tween(wst, TweenInfo.new(0.12), {Color = C.accent, Transparency = 0.1}) end)
@@ -2529,20 +2608,20 @@ local function mkInput(parent, placeholder, init, cb, order, height)
 end
 local function cycleBtn(parent, label, options, initIdx, cb, order, height)
     local idx = initIdx or 1
-    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 34), BackgroundColor3 = C.card,
+    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 28), BackgroundColor3 = C.card,
         BorderSizePixel = 0, Text = "", TextColor3 = C.text, Font = Enum.Font.GothamBold,
-        TextSize = 11, AutoButtonColor = false, Active = true, LayoutOrder = order or 0, ZIndex = 3 }, parent)
-    round(b, 10); stroke(b, C.border, 1, 0.35)
+        TextSize = 10, AutoButtonColor = false, Active = true, LayoutOrder = order or 0, ZIndex = 3 }, parent)
+    round(b, 8); stroke(b, C.border, 1, 0.35)
     addHover(b, b, function() return C.card end, function() return C.card2 end)
-    local lbl = mk("TextLabel", { Size = UDim2.new(1,-40,1,0), Position = UDim2.new(0, 14, 0, 0),
+    local lbl = mk("TextLabel", { Size = UDim2.new(1,-36,1,0), Position = UDim2.new(0, 12, 0, 0),
         BackgroundTransparency = 1, Text = "", TextColor3 = C.text,
-        Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+        Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
         TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, b)
-    local chev = mk("Frame", { Size = UDim2.new(0, 20, 0, 20), Position = UDim2.new(1, -28, 0.5, -10),
+    local chev = mk("Frame", { Size = UDim2.new(0, 18, 0, 18), Position = UDim2.new(1, -24, 0.5, -9),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 4 }, b)
     round(chev, 6)
     mk("TextLabel", { Size = UDim2.new(1,0,1,0), BackgroundTransparency = 1, Text = "▾", TextColor3 = C.accent,
-        Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, chev)
+        Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5 }, chev)
     local function render()
         lbl.Text = label .. ": " .. tostring(options[idx])
     end
@@ -2558,6 +2637,39 @@ end
 -- ═══════════ ITEM LIST + LOCATION FILTER ═══════════
 local itemListSF, itemListStats
 
+-- Компараторы списка: единая таблица, чтобы сортировка была предсказуемой и с tie-break по дистанции
+local KIND_RANK = {fruit=1, egg=2, prompt=3, click=4, tool=5, touch=6, npc=7, location=8}
+local SORTERS = {
+    dist_asc  = function(a, b) if a.dist ~= b.dist then return a.dist < b.dist end return a.uid < b.uid end,
+    dist_desc = function(a, b) if a.dist ~= b.dist then return a.dist > b.dist end return a.uid < b.uid end,
+    name_asc  = function(a, b)
+        local an, bn = string.lower(a.name), string.lower(b.name)
+        if an ~= bn then return an < bn end
+        return a.dist < b.dist
+    end,
+    name_desc = function(a, b)
+        local an, bn = string.lower(a.name), string.lower(b.name)
+        if an ~= bn then return an > bn end
+        return a.dist < b.dist
+    end,
+    kind = function(a, b)
+        local ar, br = KIND_RANK[a.kind] or 99, KIND_RANK[b.kind] or 99
+        if ar ~= br then return ar < br end
+        return a.dist < b.dist
+    end,
+    loc = function(a, b)
+        local al, bl = a.location or "", b.location or ""
+        if al ~= bl then return al < bl end
+        return a.dist < b.dist
+    end,
+    new = function(a, b) return a.uid > b.uid end,
+    untaken = function(a, b)
+        local at, bt = S.Progress[a.key] == true, S.Progress[b.key] == true
+        if at ~= bt then return not at end
+        return a.dist < b.dist
+    end,
+}
+
 refreshItemList = function()
     if not itemListSF then return end
     for _, c in ipairs(itemListSF:GetChildren()) do
@@ -2568,9 +2680,13 @@ refreshItemList = function()
     local filter = S.ListFilter or "all"
     local sort = S.ListSort or "dist_asc"
     local loc = S.ListLocation or "all"
+    local r0 = getRoot()
+    local myPos = r0 and r0.Position or nil
     local list = {}
     for _, item in ipairs(S.Items) do
         if item.obj and item.obj.Parent then
+            -- дистанция всегда свежая относительно текущей позиции игрока
+            if myPos then item.dist = (item.pos - myPos).Magnitude end
             local taken = S.Progress[item.key] == true
             local keep = true
             if filter == "not_taken" and taken then keep = false end
@@ -2583,47 +2699,41 @@ refreshItemList = function()
             if keep then table.insert(list, item) end
         end
     end
-    if sort == "dist_asc" then table.sort(list, function(a,b) return a.dist < b.dist end)
-    elseif sort == "dist_desc" then table.sort(list, function(a,b) return a.dist > b.dist end)
-    elseif sort == "name_asc" then table.sort(list, function(a,b) return a.name < b.name end)
-    elseif sort == "name_desc" then table.sort(list, function(a,b) return a.name > b.name end)
-    elseif sort == "kind" then table.sort(list, function(a,b) return (a.kind or "") < (b.kind or "") end)
-    elseif sort == "loc" then table.sort(list, function(a,b) return (a.location or "") < (b.location or "") end)
-    end
+    table.sort(list, SORTERS[sort] or SORTERS.dist_asc)
     local MAX_ROWS = 200
     local count = 0
     for _, item in ipairs(list) do
         if count >= MAX_ROWS then break end
         count = count + 1
-        local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.card,
+        local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C.card,
             BorderSizePixel = 0, LayoutOrder = count, ZIndex = 3 }, itemListSF)
-        round(row, 8); stroke(row, C.border, 1, 0.3)
+        round(row, 7); stroke(row, C.border, 1, 0.35)
         addHover(row, row, function() return C.card end, function() return C.card2 end)
         local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
         local taken = S.Progress[item.key] == true
-        mk("TextLabel", { Size = UDim2.new(0, 24, 1, 0), Position = UDim2.new(0, 4, 0, 0),
+        mk("TextLabel", { Size = UDim2.new(0, 20, 1, 0), Position = UDim2.new(0, 4, 0, 0),
             BackgroundTransparency = 1, Text = kInfo.icon, TextColor3 = kInfo.color,
-            Font = Enum.Font.GothamBold, TextSize = 14, ZIndex = 4 }, row)
-        local nm = mk("TextLabel", { Size = UDim2.new(1, -140, 0, 14), Position = UDim2.new(0, 30, 0, 3),
+            Font = Enum.Font.GothamBold, TextSize = 12, ZIndex = 4 }, row)
+        local nm = mk("TextLabel", { Size = UDim2.new(1, -118, 0, 13), Position = UDim2.new(0, 26, 0, 2),
             BackgroundTransparency = 1, Text = item.name, TextColor3 = taken and C.green or C.text,
-            Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+            Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, row)
-        mk("TextLabel", { Size = UDim2.new(1, -140, 0, 12), Position = UDim2.new(0, 30, 0, 18),
+        mk("TextLabel", { Size = UDim2.new(1, -118, 0, 10), Position = UDim2.new(0, 26, 0, 16),
             BackgroundTransparency = 1, Text = (item.location or "?") .. " · " .. fmtDist(item.dist),
-            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 9,
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 8,
             TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, row)
-        local tpBtn = mk("TextButton", { Size = UDim2.new(0, 32, 0, 26), Position = UDim2.new(1, -68, 0.5, -13),
+        local tpBtn = mk("TextButton", { Size = UDim2.new(0, 28, 0, 22), Position = UDim2.new(1, -60, 0.5, -11),
             BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "TP", TextColor3 = Color3.new(1,1,1),
-            Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, ZIndex = 5 }, row)
-        round(tpBtn, 6)
+            Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, ZIndex = 5 }, row)
+        round(tpBtn, 5)
         tpBtn.MouseButton1Click:Connect(function()
             spcall(function() tpTo(item.pos + Vector3.new(0, 3, 0)) end)
         end)
-        local markBtn = mk("TextButton", { Size = UDim2.new(0, 26, 0, 26), Position = UDim2.new(1, -32, 0.5, -13),
+        local markBtn = mk("TextButton", { Size = UDim2.new(0, 22, 0, 22), Position = UDim2.new(1, -28, 0.5, -11),
             BackgroundColor3 = taken and C.green or C.card2, BorderSizePixel = 0,
             Text = taken and "✓" or "", TextColor3 = Color3.new(1,1,1),
-            Font = Enum.Font.GothamBlack, TextSize = 12, AutoButtonColor = false, ZIndex = 5 }, row)
-        round(markBtn, 6)
+            Font = Enum.Font.GothamBlack, TextSize = 10, AutoButtonColor = false, ZIndex = 5 }, row)
+        round(markBtn, 5)
         markBtn.MouseButton1Click:Connect(function()
             if S.Progress[item.key] then S.Progress[item.key] = nil else S.Progress[item.key] = true end
             spcall(refreshItemList)
@@ -2631,32 +2741,52 @@ refreshItemList = function()
         S._itemRows[item.uid] = { nm = nm, markBtn = markBtn, row = row }
     end
     if itemListStats then
-        itemListStats.Text = ("%d / %d"):format(count, #S.Items)
+        if #list > count then
+            itemListStats.Text = ("%d / %d  (показаны первые %d)"):format(count, #S.Items, count)
+        else
+            itemListStats.Text = ("%d / %d"):format(count, #S.Items)
+        end
     end
 end
 
 -- ═══════════ TAB FARM ═══════════
+local scanBtn
 local function startScan()
     if S.ScanRunning then return end
     S.ScanRunning = true
+    S.ScanAbort = false
+    if scanBtn then scanBtn.Text = "⏹ Остановить скан" end
     showLoadOverlay()
     S.ScanThread = task.spawn(function()
         spcall(function()
             scanAllProgressive(updateLoadProgress)
         end)
         S.ScanRunning = false; S.ScanComplete = true
+        if scanBtn then scanBtn.Text = "🔍 Сканировать" end
         hideLoadOverlay()
+        -- добираем объекты, появившиеся в workspace во время скана
+        if #S.Inc.queue > 0 and not S.Inc.scheduled then
+            S.Inc.scheduled = true
+            spcall(processIncQueue)
+        end
         if S.ItemESP.on and refreshItemESP then spcall(refreshItemESP) end
         spcall(refreshItemList)
         if locDD then spcall(locDD.Refresh) end
         spcall(function() progressBar.Size = UDim2.new(1, 0, 1, 0) end)
-        S._lastEventText = ("Скан: найдено %d"):format(#S.Items)
+        S._lastEventText = ("Скан: найдено %d за %.1fс"):format(#S.Items, S.ScanStats.time or 0)
         sound(SFX.ok)
     end)
 end
 
 section(tabFarm, "Сканер", "🔍", 0, C.accent)
-button(tabFarm, "🔍 Сканировать", C.accent, startScan, 1)
+scanBtn = button(tabFarm, "🔍 Сканировать", C.accent, function()
+    if S.ScanRunning then
+        S.ScanAbort = true
+        S._lastEventText = "Скан: остановка..."
+        return
+    end
+    startScan()
+end, 1)
 
 button(tabFarm, "💾 Запомнить спавн", C.green, function()
     if rememberSpawn() then
@@ -2698,32 +2828,32 @@ local function refreshWaypointList()
         if c:IsA("Frame") then c:Destroy() end
     end
     if #S.Waypoints == 0 then
-        local empty = mk("Frame", { Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1,
+        local empty = mk("Frame", { Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1,
             LayoutOrder = 1, ZIndex = 3 }, wpHost)
         mk("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "точек пока нет",
-            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 10,
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 9,
             TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, empty)
         return
     end
     for i, w in ipairs(S.Waypoints) do
         local wi = i
-        local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.card,
+        local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundColor3 = C.card,
             BorderSizePixel = 0, LayoutOrder = wi, ZIndex = 3 }, wpHost)
-        round(row, 8); stroke(row, C.border, 1, 0.3)
+        round(row, 7); stroke(row, C.border, 1, 0.35)
         addHover(row, row, function() return C.card end, function() return C.card2 end)
-        mk("TextLabel", { Size = UDim2.new(1, -100, 0, 14), Position = UDim2.new(0, 10, 0, 3),
+        mk("TextLabel", { Size = UDim2.new(1, -92, 0, 12), Position = UDim2.new(0, 8, 0, 2),
             BackgroundTransparency = 1, Text = w.name, TextColor3 = C.text,
-            Font = Enum.Font.GothamSemibold, TextSize = 11, TextXAlignment = Enum.TextXAlignment.Left,
+            Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
             TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, row)
-        mk("TextLabel", { Size = UDim2.new(1, -100, 0, 12), Position = UDim2.new(0, 10, 0, 18),
+        mk("TextLabel", { Size = UDim2.new(1, -92, 0, 10), Position = UDim2.new(0, 8, 0, 15),
             BackgroundTransparency = 1,
             Text = ("%d, %d, %d"):format(math.floor(w.pos.X), math.floor(w.pos.Y), math.floor(w.pos.Z)),
-            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 9,
+            TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 8,
             TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, row)
-        local tpBtn = mk("TextButton", { Size = UDim2.new(0, 32, 0, 24), Position = UDim2.new(1, -70, 0.5, -12),
+        local tpBtn = mk("TextButton", { Size = UDim2.new(0, 28, 0, 20), Position = UDim2.new(1, -60, 0.5, -10),
             BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "TP", TextColor3 = Color3.new(1,1,1),
-            Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, ZIndex = 5 }, row)
-        round(tpBtn, 6)
+            Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, ZIndex = 5 }, row)
+        round(tpBtn, 5)
         tpBtn.MouseButton1Click:Connect(function()
             spcall(function()
                 tpTo(w.pos + Vector3.new(0, 3, 0))
@@ -2731,10 +2861,10 @@ local function refreshWaypointList()
                 S._lastEventText = ("ТП → %s"):format(w.name)
             end)
         end)
-        local delBtn = mk("TextButton", { Size = UDim2.new(0, 26, 0, 24), Position = UDim2.new(1, -34, 0.5, -12),
+        local delBtn = mk("TextButton", { Size = UDim2.new(0, 22, 0, 20), Position = UDim2.new(1, -28, 0.5, -10),
             BackgroundColor3 = C.red, BorderSizePixel = 0, Text = "✕", TextColor3 = Color3.new(1,1,1),
-            Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, ZIndex = 5 }, row)
-        round(delBtn, 6)
+            Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, ZIndex = 5 }, row)
+        round(delBtn, 5)
         delBtn.MouseButton1Click:Connect(function()
             spcall(function()
                 table.remove(S.Waypoints, wi)
@@ -2799,8 +2929,8 @@ do
         saveCfg(); spcall(refreshItemList)
     end, 16)
 
-    local sortOptions = {"ближе сначала", "дальше сначала", "имя А-Я", "имя Я-А", "тип", "локация"}
-    local sortValues  = {"dist_asc", "dist_desc", "name_asc", "name_desc", "kind", "loc"}
+    local sortOptions = {"ближе сначала", "дальше сначала", "имя А-Я", "имя Я-А", "тип", "локация", "новые", "невзятые"}
+    local sortValues  = {"dist_asc", "dist_desc", "name_asc", "name_desc", "kind", "loc", "new", "untaken"}
     local sortInit = 1
     for i, v in ipairs(sortValues) do if v == S.ListSort then sortInit = i end end
     cycleBtn(tabFarm, "Сортировка", sortOptions, sortInit, function(_, idx)
@@ -2833,11 +2963,11 @@ do
     end }
 end
 
-itemListStats = badge(tabFarm, "0 / 0", C.cyan, 19, 24)
+itemListStats = badge(tabFarm, "0 / 0", C.cyan, 19, 20)
 itemListSF = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1,
     BorderSizePixel = 0, LayoutOrder = 20, ZIndex = 2 }, tabFarm)
 pcall(function() itemListSF.AutomaticSize = Enum.AutomaticSize.Y end)
-mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, itemListSF)
+mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 3) }, itemListSF)
 
 -- ═══════════ TAB ADMIN ═══════════
 section(tabAdmin, "Движение", "🏃", 0, C.green)
@@ -3048,15 +3178,25 @@ end, 4)
 toggle(tabAuto, "Сначала добирать текущую локацию", S.AutoFarm.locationQueue, function(v)
     S.AutoFarm.locationQueue = v; saveCfg()
 end, 5)
+do
+    local orderOptions = {"дальние сначала", "ближние сначала"}
+    local orderValues  = {"far", "near"}
+    local orderInit = (S.AutoFarm.order == "near") and 2 or 1
+    cycleBtn(tabAuto, "Порядок обхода", orderOptions, orderInit, function(_, idx)
+        S.AutoFarm.order = orderValues[idx] or "far"
+        S._lastEventText = "Автофарм: " .. (S.AutoFarm.order == "far" and "с самого дальнего" or "с ближайшего")
+        saveCfg()
+    end, 6)
+end
 
-local afTotalBadge = badge(tabAuto, "цели: 0", C.text2, 6)
-local afTakenBadge = badge(tabAuto, "взято: 0", C.green, 7)
-local afFailBadge  = badge(tabAuto, "провалено: 0", C.red, 8)
-local afStatusBadge = badge(tabAuto, "—", C.cyan, 9)
+local afTotalBadge = badge(tabAuto, "цели: 0", C.text2, 7)
+local afTakenBadge = badge(tabAuto, "взято: 0", C.green, 8)
+local afFailBadge  = badge(tabAuto, "провалено: 0", C.red, 9)
+local afStatusBadge = badge(tabAuto, "—", C.cyan, 10)
 button(tabAuto, "🧹 Сбросить прогресс", C.red, function()
     clearProg()
     spcall(refreshItemList)
-end, 10)
+end, 11)
 
 -- ═══════════ ЖИВОЙ СТАТУС / UI TICK ═══════════
 local _uiTick = 0
@@ -3079,7 +3219,12 @@ track("uiTick", RunService.Heartbeat:Connect(function()
         if afTakenBadge then afTakenBadge.Text = ("взято: %d"):format(taken) end
         if afFailBadge then afFailBadge.Text = ("провалено: %d"):format(failed) end
         if afStatusBadge then
-            afStatusBadge.Text = (S._lastEventText ~= "" and S._lastEventText or "—")
+            local cur = S.AutoFarm.current
+            if S.AutoFarm.on and cur then
+                afStatusBadge.Text = ("→ %s · %s"):format(tostring(cur.name), fmtDist(cur.dist or 0))
+            else
+                afStatusBadge.Text = (S._lastEventText ~= "" and S._lastEventText or "—")
+            end
         end
         -- тост при смене события (кроме спама автофарма)
         if S._lastEventText ~= _lastToastText then
