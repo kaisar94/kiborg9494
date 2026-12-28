@@ -37,6 +37,9 @@
 --   - Новая вкладка «Ресурсы» (💎): скан валют/энергии/скорости (leaderstats, значения игрока, числовые
 --     атрибуты, WalkSpeed/JumpPower, значения с валютными именами в PlayerGui/ReplicatedStorage) и
 --     автоматический ползунок на каждое найденное значение; живая синхронизация, фильтр, автопоиск при открытии
+--   - «Ресурсы»: после скана показываются ВСЕ найденные значения, у каждого — ползунок И поле ручного ввода
+--     любого числа («сколько хочешь»): 1500000 / 1.5m / 2b / 3k / 10к / 2млн; диапазон ползунка расширяется
+--     под введённое число, значение применяется к игре сразу (IntValue — с округлением, строковые — строкой)
 --   - Автофарм: порядок обхода «дальние сначала» (по умолчанию) / «ближние сначала», бейдж текущей цели
 
 -- ═══════════ RE-INJECT GUARD ═══════════
@@ -3279,13 +3282,16 @@ local function valRange(name, key, v)
     return 0, math.max(1000, valNiceMax(v)), -1
 end
 local function readVal(e)
-    if e.kind == "value" then
+    if e.kind == "value" or e.kind == "strvalue" then
         if e.obj and e.obj.Parent then
             local ok, v = pcall(function() return e.obj.Value end)
-            if ok and type(v) == "number" then return v end
+            if not ok then return nil end
+            if type(v) == "number" then return v end
+            if type(v) == "string" then return tonumber((v:gsub("%s", ""))) end
         end
     elseif e.kind == "attr" then
-        local ok, v = pcall(function() return LP:GetAttribute(e.key) end)
+        local target = e.obj or LP
+        local ok, v = pcall(function() return target:GetAttribute(e.key) end)
         if ok and type(v) == "number" then return v end
     elseif e.kind == "prop" then
         local h = getHum()
@@ -3297,7 +3303,7 @@ local function readVal(e)
     return nil
 end
 local function applyVal(e, v)
-    if type(v) ~= "number" then return end
+    if type(v) ~= "number" or v ~= v then return end
     if e.kind == "value" then
         local o = e.obj
         if not (o and o.Parent) then return end
@@ -3307,8 +3313,14 @@ local function applyVal(e, v)
             if type(lo) == "number" and type(hi) == "number" and hi >= lo then v = math.clamp(v, lo, hi) end
         end
         spcall(function() o.Value = v end)
+    elseif e.kind == "strvalue" then
+        local o = e.obj
+        if not (o and o.Parent) then return end
+        local s = (math.abs(v - math.floor(v + 0.5)) < 0.05) and tostring(math.floor(v + 0.5)) or tostring(v)
+        spcall(function() o.Value = s end)
     elseif e.kind == "attr" then
-        spcall(function() LP:SetAttribute(e.key, v) end)
+        local target = e.obj or LP
+        spcall(function() target:SetAttribute(e.key, v) end)
     elseif e.kind == "prop" then
         local h = getHum()
         if h then spcall(function() h[e.key] = v end) end
@@ -3325,9 +3337,17 @@ local function scanVals()
     end
     local function pushValueObj(o, source)
         local okV, v = pcall(function() return o.Value end)
-        if not okV or type(v) ~= "number" then return end
+        if not okV then return end
+        local isStr = false
+        if type(v) == "string" then
+            local n = tonumber((v:gsub("%s", "")))
+            if not n then return end
+            v = n; isStr = true
+        elseif type(v) ~= "number" then
+            return
+        end
         local min, max, dec = valRange(o.Name, nil, v)
-        push({ id = "v:" .. o:GetFullName(), kind = "value", obj = o, name = o.Name, source = source,
+        push({ id = "v:" .. o:GetFullName(), kind = isStr and "strvalue" or "value", obj = o, name = o.Name, source = source,
             value = v, min = min, max = max, decimals = dec, icon = valIcon(o.Name) })
     end
     -- 1) значения самого игрока: leaderstats, статы, скрытые Value-объекты (PlayerGui — отдельно ниже)
@@ -3347,19 +3367,26 @@ local function scanVals()
             end
         end
     end
-    -- 2) числовые атрибуты игрока
-    local okA, attrs = pcall(function() return LP:GetAttributes() end)
-    if okA and type(attrs) == "table" then
+    -- 2) числовые атрибуты: игрок, персонаж, Humanoid
+    local function pushAttrsOf(obj, source, prefix)
+        if not obj then return end
+        local okA, attrs = pcall(function() return obj:GetAttributes() end)
+        if not okA or type(attrs) ~= "table" then return end
         for k, v in pairs(attrs) do
             if type(v) == "number" then
                 local min, max, dec = valRange(k, nil, v)
-                push({ id = "a:" .. tostring(k), kind = "attr", key = k, name = tostring(k), source = "атрибут",
-                    value = v, min = min, max = max, decimals = dec, icon = valIcon(k) })
+                push({ id = prefix .. ":" .. tostring(k), kind = "attr", obj = obj, key = k, name = tostring(k),
+                    source = source, value = v, min = min, max = max, decimals = dec, icon = valIcon(k) })
             end
         end
     end
+    local char = LP.Character
+    local hum = getHum()
+    pushAttrsOf(LP, "атрибут", "a")
+    pushAttrsOf(char, "персонаж", "ca")
+    pushAttrsOf(hum, "Humanoid", "ha")
     -- 3) скорость и прыжок персонажа
-    local h = getHum()
+    local h = hum
     if h then
         local function pushProp(key, label)
             local okP, v = pcall(function() return h[key] end)
@@ -3372,24 +3399,31 @@ local function scanVals()
         pushProp("WalkSpeed", "WalkSpeed")
         if h.UseJumpPower then pushProp("JumpPower", "JumpPower") else pushProp("JumpHeight", "JumpHeight") end
     end
-    -- 4) значения с «валютными» именами в PlayerGui и ReplicatedStorage
+    -- 4) все числовые значения в PlayerGui и ReplicatedStorage (сначала «валютные» имена, потом остальные)
     local function pushContainer(container, source, limit)
         if not container then return end
         local okC, desc = pcall(function() return container:GetDescendants() end)
         if not okC or not desc then return end
-        local n = 0
+        local hinted, other = {}, {}
         for _, o in ipairs(desc) do
-            if n >= limit then break end
-            if o:IsA("ValueBase") and matchKeywords(o.Name, VAL_HINTS) then
-                n = n + 1
-                pushValueObj(o, source)
+            if o:IsA("ValueBase") then
+                if matchKeywords(o.Name, VAL_HINTS) then table.insert(hinted, o) else table.insert(other, o) end
             end
         end
+        local n = 0
+        for _, o in ipairs(hinted) do
+            if n >= limit then break end
+            n = n + 1; pushValueObj(o, source)
+        end
+        for _, o in ipairs(other) do
+            if n >= limit then break end
+            n = n + 1; pushValueObj(o, source)
+        end
     end
-    pushContainer(PlayerGui, "PlayerGui", 80)
-    pushContainer(ReplicatedStorage, "ReplicatedStorage", 80)
+    pushContainer(PlayerGui, "PlayerGui", 120)
+    pushContainer(ReplicatedStorage, "ReplicatedStorage", 120)
 
-    local rank = { leaderstats = 1, Player = 2, ["атрибут"] = 3, Humanoid = 4, PlayerGui = 5, ReplicatedStorage = 6 }
+    local rank = { leaderstats = 1, Player = 2, ["атрибут"] = 3, ["персонаж"] = 4, Humanoid = 5, PlayerGui = 6, ReplicatedStorage = 7 }
     table.sort(list, function(a, b)
         local ra, rb = rank[a.source] or 9, rank[b.source] or 9
         if ra ~= rb then return ra < rb end
@@ -3404,6 +3438,127 @@ end
 
 local valHost, valBadge
 local valRenderSeq = 0
+
+local function fmtRaw(v)
+    v = tonumber(v) or 0
+    if math.abs(v - math.floor(v + 0.5)) < 0.05 then return tostring(math.floor(v + 0.5)) end
+    return string.format("%.2f", v)
+end
+local VAL_SUFFIX = {
+    {"млрд", 1e9}, {"тыс", 1e3}, {"млн", 1e6},
+    {"к", 1e3}, {"м", 1e6}, {"k", 1e3}, {"m", 1e6}, {"b", 1e9}, {"t", 1e12},
+}
+-- «сколько хочешь»: 1500000 / 1.5m / 2b / 3k / 10к / 2млн
+local function parseNum(s)
+    if type(s) ~= "string" then return nil end
+    local t = s:gsub("%s", ""):gsub(",", "."):lower()
+    if t == "" then return nil end
+    local mult = 1
+    for _, pair in ipairs(VAL_SUFFIX) do
+        local suf = pair[1]
+        if #t > #suf and t:sub(-#suf) == suf then
+            mult = pair[2]
+            t = t:sub(1, -#suf - 1)
+            break
+        end
+    end
+    local n = tonumber(t)
+    if not n then return nil end
+    n = n * mult
+    if n ~= n or n == math.huge or n == -math.huge then return nil end
+    return n
+end
+
+-- Строка ресурса: название+источник, поле ручного ввода любого числа и ползунок под ним
+local function buildValRow(parent, e, order)
+    local row = { entry = e, lastSet = e.value, focused = false }
+    local card = mk("Frame", { Size = UDim2.new(1, 0, 0, 54), BackgroundColor3 = C.card,
+        BorderSizePixel = 0, LayoutOrder = order, ZIndex = 3 }, parent)
+    round(card, 8); stroke(card, C.border, 1, 0.4)
+    mk("TextLabel", { Size = UDim2.new(1, -122, 0, 14), Position = UDim2.new(0, 12, 0, 6),
+        BackgroundTransparency = 1, Text = e.icon .. " " .. tostring(e.name), TextColor3 = C.text,
+        Font = Enum.Font.GothamSemibold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, card)
+    mk("TextLabel", { Size = UDim2.new(1, -122, 0, 10), Position = UDim2.new(0, 12, 0, 20),
+        BackgroundTransparency = 1, Text = tostring(e.source), TextColor3 = C.dim,
+        Font = Enum.Font.GothamMedium, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, card)
+    local box = mk("TextBox", { Size = UDim2.new(0, 96, 0, 20), Position = UDim2.new(1, -104, 0, 6),
+        BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, Text = fmtRaw(e.value),
+        TextColor3 = C.accent, PlaceholderText = "сколько хочешь",
+        PlaceholderColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 9,
+        TextXAlignment = Enum.TextXAlignment.Center, ClearTextOnFocus = false, ZIndex = 5 }, card)
+    round(box, 6); local bst = stroke(box, C.border2, 1, 0.5)
+    row.box = box
+    local trackF = mk("Frame", { Size = UDim2.new(1, -24, 0, 5), Position = UDim2.new(0, 12, 0, 40),
+        BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 4 }, card)
+    round(trackF, 3); stroke(trackF, C.border, 1, 0.6)
+    local fill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.accent,
+        BorderSizePixel = 0, ZIndex = 5 }, trackF)
+    round(fill, 3); grad(fill, C.accent, C.cyan, 0)
+    local knob = mk("Frame", { Size = UDim2.new(0, 12, 0, 12), Position = UDim2.new(0, -6, 0.5, -6),
+        BackgroundColor3 = Color3.new(1,1,1), BorderSizePixel = 0, ZIndex = 6 }, trackF)
+    round(knob, 6)
+    local hit = mk("TextButton", { Size = UDim2.new(1, 18, 1, 22), Position = UDim2.new(0, -9, 0, -8),
+        BackgroundTransparency = 1, Text = "", Active = true, ZIndex = 7 }, trackF)
+    local rmin, rmax = e.min, e.max
+    local function draw(pct)
+        pct = math.clamp(pct, 0, 1)
+        fill.Size = UDim2.new(pct, 0, 1, 0)
+        knob.Position = UDim2.new(pct, -6, 0.5, -6)
+    end
+    local function setVal(v, fire)
+        if not fire and v > rmax then rmax = math.max(valNiceMax(v), 1000) end
+        v = math.clamp(v, rmin, rmax)
+        draw((v - rmin) / math.max(rmax - rmin, 1e-9))
+        if not row.focused then box.Text = fmtRaw(v) end
+        if fire then applyVal(e, v); row.lastSet = v end
+    end
+    row.setVal = setVal
+    local function setX(x)
+        local pct = math.clamp((x - trackF.AbsolutePosition.X) / math.max(trackF.AbsoluteSize.X, 1), 0, 1)
+        setVal(rmin + (rmax - rmin) * pct, true)
+    end
+    slider_conn_seq = slider_conn_seq + 1
+    local cid = slider_conn_seq
+    table.insert(S.Vals.connIds, cid)
+    local dg = false
+    track("sliderBegin_" .. cid, hit.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then dg = true; setX(i.Position.X) end
+    end))
+    track("sliderMove_" .. cid, UIS.InputChanged:Connect(function(i)
+        if dg and i.UserInputType == Enum.UserInputType.MouseMovement then setX(i.Position.X) end
+    end))
+    track("sliderEnd_" .. cid, UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then dg = false end
+    end))
+    box.Focused:Connect(function()
+        row.focused = true
+        spcall(function() tween(bst, TweenInfo.new(0.12), {Color = C.accent, Transparency = 0.1}) end)
+    end)
+    box.FocusLost:Connect(function()
+        row.focused = false
+        spcall(function() tween(bst, TweenInfo.new(0.12), {Color = C.border2, Transparency = 0.5}) end)
+        spcall(function()
+            local n = parseNum(box.Text)
+            if n == nil then
+                box.Text = fmtRaw(row.lastSet or e.value)
+                return
+            end
+            n = math.clamp(n, 0, 1e15)
+            applyVal(e, n)
+            local actual = readVal(e)
+            if actual ~= nil then n = actual end
+            if n > rmax then rmax = math.max(valNiceMax(n), 1000) end
+            row.lastSet = n
+            setVal(n, false)
+            box.Text = fmtRaw(n)
+        end)
+    end)
+    setVal(e.value, false)
+    return row
+end
+
 local function renderValList()
     if not valHost then return end
     valRenderSeq = valRenderSeq + 1
@@ -3422,14 +3577,7 @@ local function renderValList()
         local hay = string.lower(e.name .. " " .. tostring(e.source))
         if q == "" or string.find(hay, q, 1, true) then
             shown = shown + 1
-            local row = { entry = e, lastSet = e.value }
-            local st = slider(valHost, e.icon .. " " .. e.name .. "  ·  " .. tostring(e.source),
-                e.min, e.max, math.clamp(e.value, e.min, e.max), function(v)
-                    applyVal(e, v)
-                    row.lastSet = v
-                end, shown, e.decimals)
-            row.st = st
-            table.insert(S.Vals.connIds, st._cid)
+            local row = buildValRow(valHost, e, shown)
             table.insert(S.Vals.rows, row)
         end
     end
@@ -3437,7 +3585,7 @@ local function renderValList()
         local empty = mk("Frame", { Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1,
             LayoutOrder = 1, ZIndex = 3 }, valHost)
         mk("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
-            Text = (#S.Vals.list == 0 and "Ничего не найдено — нажми «Найти значения»" or "Нет совпадений по фильтру"),
+            Text = (#S.Vals.list == 0 and "Ничего не найдено — нажми «Сканировать ресурсы»" or "Нет совпадений по фильтру"),
             TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 9,
             TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, empty)
     end
@@ -3459,14 +3607,15 @@ local function scanValsAndRender()
 end
 
 section(tabVals, "Валюты · энергия · скорость", "💎", 0, C.accent2)
-button(tabVals, "🔍 Найти значения", C.accent, function() spcall(scanValsAndRender) end, 1)
-valBadge = badge(tabVals, "ползунков: 0  ·  найдено: 0", C.text2, 2, 22)
+button(tabVals, "🔍 Сканировать ресурсы", C.accent, function() spcall(scanValsAndRender) end, 1)
+badge(tabVals, "в поле введи любое число: 1500000 · 1.5m · 2b · 3k · 10к", C.text2, 2, 22)
+valBadge = badge(tabVals, "ползунков: 0  ·  найдено: 0", C.text2, 3, 22)
 mkInput(tabVals, "Фильтр по названию...", S.Vals.query, function(t)
     S.Vals.query = t
     spcall(renderValList)
-end, 3)
+end, 4)
 valHost = mk("Frame", { Size = UDim2.new(1, 0, 0, 0), BackgroundTransparency = 1,
-    BorderSizePixel = 0, LayoutOrder = 4, ZIndex = 2 }, tabVals)
+    BorderSizePixel = 0, LayoutOrder = 5, ZIndex = 2 }, tabVals)
 pcall(function() valHost.AutomaticSize = Enum.AutomaticSize.Y end)
 mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, valHost)
 -- автопоиск при первом открытии вкладки
@@ -3525,7 +3674,7 @@ track("uiTick", RunService.Heartbeat:Connect(function()
                 local cur = readVal(e)
                 if cur ~= nil and math.abs(cur - (row.lastSet or cur)) > 0.001 then
                     row.lastSet = cur
-                    spcall(row.st.Set, math.clamp(cur, e.min, e.max), false)
+                    if row.setVal then spcall(row.setVal, cur, false) end
                 end
             end
         end
