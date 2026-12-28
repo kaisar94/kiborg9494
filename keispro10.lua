@@ -41,6 +41,9 @@
 --     любого числа («сколько хочешь»): 1500000 / 1.5m / 2b / 3k / 10к / 2млн; диапазон ползунка расширяется
 --     под введённое число, значение применяется к игре сразу (IntValue — с округлением, строковые — строкой)
 --   - Автофарм: порядок обхода «дальние сначала» (по умолчанию) / «ближние сначала», бейдж текущей цели
+--   - ИСПРАВЛЕНА ОШИБКА СТАРТА «:1: attempt to call a nil value»: главный чанк превышал лимит Lua/Luau
+--     в 200 локальных переменных (было ~243) и не компилировался. Самодостаточные секции обёрнуты в
+--     do-блоки, наружу вынесены только реально используемые имена; теперь ~160 локалей (запас ~40)
 
 -- ═══════════ RE-INJECT GUARD ═══════════
 for _, key in ipairs({ "__KAISAR_V583", "__KAISAR_V582", "__KAISAR_V581", "__KAISAR_V580", "__KAISAR_V570" }) do
@@ -243,9 +246,11 @@ local THEMES = {
 }
 
 -- ═══════════ COLORS ═══════════
+-- forward (нужно снаружи этого блока)
+local C, copyTheme, themeHook, themeKeyOf, applyTheme
 do
-    local C = {}
-    local function copyTheme(name)
+    C = {}
+    copyTheme = function(name)
         local t = THEMES[name] or THEMES.nebula
         for _, k in ipairs(THEME_KEYS) do C[k] = t[k] end
     end
@@ -254,11 +259,11 @@ do
     -- Реестр «производных» цветов (тинты, смеси), которые не перекрашиваются по совпадению палитры:
     -- объект -> функция пересчёта от текущей C. Слабые ключи, чтобы удалённые строки не текли.
     local _themeHooks = setmetatable({}, {__mode = "k"})
-    local function themeHook(obj, fn)
+    themeHook = function(obj, fn)
         _themeHooks[obj] = fn
         return obj
     end
-    local function themeKeyOf(col)
+    themeKeyOf = function(col)
         for _, k in ipairs(THEME_KEYS) do
             if C[k] == col then return k end
         end
@@ -266,7 +271,7 @@ do
     end
 
     -- Живая смена темы: перекрашивает уже созданные элементы по совпадению палитры
-    local function applyTheme(name)
+    applyTheme = function(name)
         local nt = THEMES[name]
         if not nt then return false end
         local old = {}
@@ -322,40 +327,42 @@ do
 end
 
 -- ═══════════ UI HELPERS ═══════════
+-- forward (нужно снаружи этого блока)
+local mk, round, stroke, pad, grad, gradTri, tween, addHover, toast, fmtDist, fmtNum
 do
-    local function mk(cls, props, parent)
+    mk = function(cls, props, parent)
         local o = Instance.new(cls)
         for k, v in pairs(props) do pcall(function() o[k] = v end) end
         o.Parent = parent; return o
     end
-    local function round(o, r)
+    round = function(o, r)
         local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, r or 8); c.Parent = o; return c
     end
-    local function stroke(o, col, th, tr)
+    stroke = function(o, col, th, tr)
         local s = Instance.new("UIStroke"); s.Color = col or C.border; s.Thickness = th or 1
         s.Transparency = tr or 0; s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; s.Parent = o; return s
     end
-    local function pad(o, p)
+    pad = function(o, p)
         local pd = Instance.new("UIPadding")
         pd.PaddingLeft = UDim.new(0, p); pd.PaddingRight = UDim.new(0, p)
         pd.PaddingTop = UDim.new(0, p); pd.PaddingBottom = UDim.new(0, p); pd.Parent = o
     end
-    local function grad(o, c1, c2, rot)
+    grad = function(o, c1, c2, rot)
         local g = Instance.new("UIGradient"); g.Color = ColorSequence.new(c1, c2); g.Rotation = rot or 90; g.Parent = o; return g
     end
-    local function gradTri(o, c1, c2, c3, rot)
+    gradTri = function(o, c1, c2, c3, rot)
         local g = Instance.new("UIGradient")
         g.Color = ColorSequence.new({
             ColorSequenceKeypoint.new(0, c1), ColorSequenceKeypoint.new(0.5, c2), ColorSequenceKeypoint.new(1, c3),
         })
         g.Rotation = rot or 90; g.Parent = o; return g
     end
-    local function tween(o, ti, props)
+    tween = function(o, ti, props)
         local t = TweenSvc:Create(o, ti, props); t:Play(); return t
     end
 
     -- hover-подсветка: btn — что слушает мышь, target — что перекрашиваем
-    local function addHover(btn, target, baseFn, hoverFn)
+    addHover = function(btn, target, baseFn, hoverFn)
         target = target or btn
         local base = nil
         btn.MouseEnter:Connect(function()
@@ -373,7 +380,7 @@ do
 
     -- всплывающее уведомление внизу экрана
     local toastFrame, toastLabel, toastStroke, toastToken = nil, nil, nil, 0
-    local function toast(text, col)
+    toast = function(text, col)
         spcall(function()
             if not toastFrame or not toastFrame.Parent then
                 toastFrame = mk("Frame", {
@@ -404,11 +411,11 @@ do
             end)
         end)
     end
-    local function fmtDist(d)
+    fmtDist = function(d)
         if d >= 1000 then return ("%.1fкм"):format(d/1000) end
         return ("%.0fм"):format(d)
     end
-    local function fmtNum(n)
+    fmtNum = function(n)
         if n >= 1e9 then return ("%.1fB"):format(n/1e9) end
         if n >= 1e6 then return ("%.1fM"):format(n/1e6) end
         if n >= 1e3 then return ("%.1fK"):format(n/1e3) end
@@ -447,6 +454,8 @@ end
 local SFX = { ok=12221967, fail=4612375236, tp=6895079853, spawn=9118823103 }
 
 -- ═══════════ CONFIG ═══════════
+-- forward (нужно снаружи этого блока)
+local saveCfg, saveProg, clearProg
 do
     local CFG = "kaisar_v583.json"
     local PROG = "kaisar_v583_progress.json"
@@ -546,13 +555,13 @@ do
             end
         end
     end
-    local function saveCfg() sw(CFG, cfgSer()) end
+    saveCfg = function() sw(CFG, cfgSer()) end
     local function loadCfg()
         local r = sr(CFG); if not r or r == "" then return end
         local ok2, c = pcall(function() return HttpSvc:JSONDecode(r) end)
         if ok2 then cfgApply(c) end
     end
-    local function saveProg()
+    saveProg = function()
         local l = {}; for k in pairs(S.Progress) do table.insert(l, k) end
         sw(PROG, HttpSvc:JSONEncode(l))
     end
@@ -561,13 +570,13 @@ do
         local ok2, l = pcall(function() return HttpSvc:JSONDecode(r) end)
         if ok2 and type(l) == "table" then for _, n in ipairs(l) do S.Progress[n] = true end end
     end
-    local function clearProg()
+    clearProg = function()
         S.Progress = {}; saveProg()
     end
+    loadCfg(); loadProg()
+    copyTheme(S.Theme)
+    if S.ScanRange < 1000 then S.ScanRange = 5e8 end
 end
-loadCfg(); loadProg()
-copyTheme(S.Theme)
-if S.ScanRange < 1000 then S.ScanRange = 5e8 end
 
 -- ═══════════ KIND DETECT ═══════════
 local KIND_INFO = {
@@ -904,96 +913,100 @@ local function stopFullbright()
 end
 
 -- ═══════════ ESP PLAYERS ═══════════
-local function refreshPlayerESP()
-    for _, d in pairs(S.ESPPlayers.drawings) do
-        if type(d) == "table" then
-            for _, obj in pairs(d) do
-                if obj and obj.Remove then pcall(function() obj:Remove() end) end
-            end
-        end
-    end
-    S.ESPPlayers.drawings = {}
-    for _, hl in pairs(S.ESPPlayers.highlights) do
-        if hl and hl.Parent then spcall(function() hl:Destroy() end) end
-    end
-    S.ESPPlayers.highlights = {}
-    if not S.ESPPlayers.on then return end
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LP and plr.Character then
-            if API.Drawing then
-                local d = {}
-                d.box = Drawing.new("Square"); d.box.Thickness = 2; d.box.Color = C.red
-                d.box.Filled = false; d.box.Visible = false
-                d.name = Drawing.new("Text"); d.name.Size = 14; d.name.Center = true
-                d.name.Outline = true; d.name.Color = C.gold; d.name.Visible = false
-                d.healthBar = Drawing.new("Square"); d.healthBar.Thickness = 1
-                d.healthBar.Color = C.green; d.healthBar.Filled = true; d.healthBar.Visible = false
-                S.ESPPlayers.drawings[plr] = d
-            else
-                local hl = Instance.new("Highlight")
-                hl.FillColor = C.red; hl.OutlineColor = C.gold
-                hl.FillTransparency = 0.55; hl.OutlineTransparency = 0
-                hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                spcall(function() hl.Adornee = plr.Character end)
-                local parented = false
-                spcall(function() hl.Parent = game:GetService("CoreGui"); parented = true end)
-                if not parented then spcall(function() hl.Parent = PlayerGui end) end
-                S.ESPPlayers.highlights[plr] = hl
-            end
-        end
-    end
-end
-local function startPlayerESP()
-    S.ESPPlayers.on = true; spcall(refreshPlayerESP)
-    if API.Drawing then
-        untrack("espDrawLoop")
-        track("espDrawLoop", RunService.RenderStepped:Connect(function()
-            if not S.ESPPlayers.on then return end
-            local cam = WS.CurrentCamera; if not cam then return end
-            for plr, d in pairs(S.ESPPlayers.drawings) do
-                if plr.Character then
-                    local head = plr.Character:FindFirstChild("Head")
-                    local root = plr.Character:FindFirstChild("HumanoidRootPart")
-                    if head and root then
-                        local headPos, onScreen = cam:WorldToViewportPoint(head.Position)
-                        local rootPos = cam:WorldToViewportPoint(root.Position)
-                        if onScreen and rootPos then
-                            local height = math.abs(rootPos.Y - headPos.Y) * 1.5
-                            local width = height * 0.6
-                            d.box.Size = Vector2.new(width, height)
-                            d.box.Position = Vector2.new(headPos.X - width/2, headPos.Y - height*0.3)
-                            d.box.Visible = true
-                            d.name.Text = plr.Name
-                            d.name.Position = Vector2.new(headPos.X, headPos.Y - 20)
-                            d.name.Visible = true
-                            local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-                            if hum then
-                                local healthPct = hum.Health / math.max(hum.MaxHealth, 1)
-                                d.healthBar.Size = Vector2.new(3, height * healthPct)
-                                d.healthBar.Position = Vector2.new(headPos.X - width/2 - 6, headPos.Y + height*0.7 - height*healthPct)
-                                d.healthBar.Color = healthPct > 0.5 and C.green or (healthPct > 0.25 and C.gold or C.red)
-                                d.healthBar.Visible = true
-                            end
-                        else
-                            d.box.Visible = false; d.name.Visible = false; d.healthBar.Visible = false
-                        end
-                    end
-                else
-                    d.box.Visible = false; d.name.Visible = false; d.healthBar.Visible = false
+-- forward: нужны снаружи этого блока
+local startPlayerESP, stopPlayerESP
+do
+    local function refreshPlayerESP()
+        for _, d in pairs(S.ESPPlayers.drawings) do
+            if type(d) == "table" then
+                for _, obj in pairs(d) do
+                    if obj and obj.Remove then pcall(function() obj:Remove() end) end
                 end
             end
-        end))
+        end
+        S.ESPPlayers.drawings = {}
+        for _, hl in pairs(S.ESPPlayers.highlights) do
+            if hl and hl.Parent then spcall(function() hl:Destroy() end) end
+        end
+        S.ESPPlayers.highlights = {}
+        if not S.ESPPlayers.on then return end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LP and plr.Character then
+                if API.Drawing then
+                    local d = {}
+                    d.box = Drawing.new("Square"); d.box.Thickness = 2; d.box.Color = C.red
+                    d.box.Filled = false; d.box.Visible = false
+                    d.name = Drawing.new("Text"); d.name.Size = 14; d.name.Center = true
+                    d.name.Outline = true; d.name.Color = C.gold; d.name.Visible = false
+                    d.healthBar = Drawing.new("Square"); d.healthBar.Thickness = 1
+                    d.healthBar.Color = C.green; d.healthBar.Filled = true; d.healthBar.Visible = false
+                    S.ESPPlayers.drawings[plr] = d
+                else
+                    local hl = Instance.new("Highlight")
+                    hl.FillColor = C.red; hl.OutlineColor = C.gold
+                    hl.FillTransparency = 0.55; hl.OutlineTransparency = 0
+                    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    spcall(function() hl.Adornee = plr.Character end)
+                    local parented = false
+                    spcall(function() hl.Parent = game:GetService("CoreGui"); parented = true end)
+                    if not parented then spcall(function() hl.Parent = PlayerGui end) end
+                    S.ESPPlayers.highlights[plr] = hl
+                end
+            end
+        end
     end
+    startPlayerESP = function()
+        S.ESPPlayers.on = true; spcall(refreshPlayerESP)
+        if API.Drawing then
+            untrack("espDrawLoop")
+            track("espDrawLoop", RunService.RenderStepped:Connect(function()
+                if not S.ESPPlayers.on then return end
+                local cam = WS.CurrentCamera; if not cam then return end
+                for plr, d in pairs(S.ESPPlayers.drawings) do
+                    if plr.Character then
+                        local head = plr.Character:FindFirstChild("Head")
+                        local root = plr.Character:FindFirstChild("HumanoidRootPart")
+                        if head and root then
+                            local headPos, onScreen = cam:WorldToViewportPoint(head.Position)
+                            local rootPos = cam:WorldToViewportPoint(root.Position)
+                            if onScreen and rootPos then
+                                local height = math.abs(rootPos.Y - headPos.Y) * 1.5
+                                local width = height * 0.6
+                                d.box.Size = Vector2.new(width, height)
+                                d.box.Position = Vector2.new(headPos.X - width/2, headPos.Y - height*0.3)
+                                d.box.Visible = true
+                                d.name.Text = plr.Name
+                                d.name.Position = Vector2.new(headPos.X, headPos.Y - 20)
+                                d.name.Visible = true
+                                local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+                                if hum then
+                                    local healthPct = hum.Health / math.max(hum.MaxHealth, 1)
+                                    d.healthBar.Size = Vector2.new(3, height * healthPct)
+                                    d.healthBar.Position = Vector2.new(headPos.X - width/2 - 6, headPos.Y + height*0.7 - height*healthPct)
+                                    d.healthBar.Color = healthPct > 0.5 and C.green or (healthPct > 0.25 and C.gold or C.red)
+                                    d.healthBar.Visible = true
+                                end
+                            else
+                                d.box.Visible = false; d.name.Visible = false; d.healthBar.Visible = false
+                            end
+                        end
+                    else
+                        d.box.Visible = false; d.name.Visible = false; d.healthBar.Visible = false
+                    end
+                end
+            end))
+        end
+    end
+    stopPlayerESP = function()
+        S.ESPPlayers.on = false; untrack("espDrawLoop"); spcall(refreshPlayerESP)
+    end
+    track("espPlayerAdded", Players.PlayerAdded:Connect(function()
+        if S.ESPPlayers.on then task.defer(refreshPlayerESP) end
+    end))
+    track("espPlayerRemoving", Players.PlayerRemoving:Connect(function()
+        if S.ESPPlayers.on then task.defer(refreshPlayerESP) end
+    end))
 end
-local function stopPlayerESP()
-    S.ESPPlayers.on = false; untrack("espDrawLoop"); spcall(refreshPlayerESP)
-end
-track("espPlayerAdded", Players.PlayerAdded:Connect(function()
-    if S.ESPPlayers.on then task.defer(refreshPlayerESP) end
-end))
-track("espPlayerRemoving", Players.PlayerRemoving:Connect(function()
-    if S.ESPPlayers.on then task.defer(refreshPlayerESP) end
-end))
 
 -- ═══════════ FREECAM / ANTIVOID / SPECTATE / ANTIRAGDOLL / CHARSCALE ═══════════
 local function startFreecam()
@@ -1108,8 +1121,10 @@ local function stopSpectate()
 end
 
 -- ═══════════ ONE SHOT v2 — оружие + хук + аура ═══════════
-_G.__KAISAR_ONESHOT_ACTIVE = false
+-- forward (нужно снаружи этого блока)
+local uninstallOneShotHook, startOneShot, stopOneShot
 do
+    _G.__KAISAR_ONESHOT_ACTIVE = false
     local _oneShotOrigNamecall = nil
 
     local function installOneShotHook()
@@ -1138,7 +1153,7 @@ do
         return true
     end
 
-    local function uninstallOneShotHook()
+    uninstallOneShotHook = function()
         if not _oneShotOrigNamecall then return end
         pcall(function() hookmetamethod(game, "__namecall", _oneShotOrigNamecall) end)
         _oneShotOrigNamecall = nil
@@ -1236,7 +1251,7 @@ do
         end
     end
 
-    local function startOneShot()
+    startOneShot = function()
         S.OneShot.on = true
         _G.__KAISAR_ONESHOT_ACTIVE = true
         installOneShotHook()
@@ -1261,7 +1276,7 @@ do
         end))
     end
 
-    local function stopOneShot()
+    stopOneShot = function()
         S.OneShot.on = false
         _G.__KAISAR_ONESHOT_ACTIVE = false
         untrack("oneshotAura")
@@ -1273,6 +1288,8 @@ end
 -- instant: CFrame set
 -- run:     BodyVelocity, бежим к цели (без финального снапа, если добежали)
 -- fly:     на время движения включаем Fly-систему и сами ведём её к цели
+-- forward (нужно снаружи этого блока)
+local tpTo, startClickTP, stopClickTP
 do
     local function tpRun(targetPos)
         local r = getRoot()
@@ -1351,7 +1368,7 @@ do
         return arrived
     end
 
-    local function tpTo(p)
+    tpTo = function(p)
         if not p or not getRoot() then return false end
         local t0 = tick(); S.Prof.tpCount = S.Prof.tpCount + 1
         local okTp = false
@@ -1374,7 +1391,7 @@ do
         return okTp
     end
 
-    local function startClickTP()
+    startClickTP = function()
         S.ClickTP.on = true; local mouse = LP:GetMouse(); untrack("clicktp")
         track("clicktp", mouse.Button1Down:Connect(function()
             if not S.ClickTP.on then return end
@@ -1397,10 +1414,12 @@ do
             end
         end))
     end
-    local function stopClickTP() S.ClickTP.on = false; untrack("clicktp") end
+    stopClickTP = function() S.ClickTP.on = false; untrack("clicktp") end
 end
 
 -- ═══════════ TP SPAWN ═══════════
+-- forward (нужно снаружи этого блока)
+local rememberSpawn, autoSpawn
 do
     local function detectSpawnLoc()
         local sp = WS:FindFirstChildOfClass("SpawnLocation")
@@ -1409,12 +1428,12 @@ do
             if d:IsA("SpawnLocation") then return d.Position end
         end
     end
-    local function rememberSpawn()
+    rememberSpawn = function()
         local r = getRoot()
         if r then S.SpawnPos = r.Position; saveCfg(); return true end
         return false
     end
-    local function autoSpawn(silent)
+    autoSpawn = function(silent)
         local p = detectSpawnLoc()
         if not p then local r = getRoot(); if r then p = r.Position end end
         if p then S.SpawnPos = p; saveCfg(); return true end
@@ -1423,11 +1442,12 @@ do
 end
 
 -- ═══════════ VISUAL FX ═══════════
-local gui
-local refreshItemList, locDD, refreshItemESP, progressBar
-local pulseRing, pulseStroke, pulseTween, pulseStrokeTween, pulseBusy, pulseGen = nil, nil, nil, nil, false, 0
-
+-- forward (нужно снаружи этого блока); gui уже объявлен выше (строка ~192) — не переобъявляем
+local refreshItemList, locDD, refreshItemESP, progressBar, forceTPSpawn
 do
+    refreshItemList, locDD, refreshItemESP, progressBar = refreshItemList, locDD, refreshItemESP, progressBar
+    local pulseRing, pulseStroke, pulseTween, pulseStrokeTween, pulseBusy, pulseGen = nil, nil, nil, nil, false, 0
+
     local function ensurePulseRing()
         if pulseRing and pulseRing.Parent then return end
         pulseRing = mk("Frame", {
@@ -1481,7 +1501,7 @@ do
         screenPulse(C.green, true)
     end
 
-    local function forceTPSpawn(silent, isGrab, channel)
+    forceTPSpawn = function(silent, isGrab, channel)
         if not S.SpawnPos then if not autoSpawn(silent) then return false end end
         local spawnPos = S.SpawnPos + Vector3.new(0, 3, 0)
         local t0 = tick()
@@ -1513,25 +1533,27 @@ do
         if S.Invisible.on then task.wait(0.3); applyInvisible() end
         if S.CharScale.on then task.wait(0.3); applyCharScale() end
     end
-end
-track("charAdded", LP.CharacterAdded:Connect(onCharacterAdded))
+    track("charAdded", LP.CharacterAdded:Connect(onCharacterAdded))
 
-_G.__KAISAR_V583._charWatchdogRun = true
-_G.__KAISAR_V583._charWatchdog = task.spawn(function()
-    while _G.__KAISAR_V583 and _G.__KAISAR_V583._charWatchdogRun do
-        task.wait(5)
-        if not _G.__KAISAR_V583 or not _G.__KAISAR_V583._charWatchdogRun then break end
-        if not S._conns.charAdded then
-            spcall(function()
-                track("charAdded", LP.CharacterAdded:Connect(onCharacterAdded))
-            end)
+    _G.__KAISAR_V583._charWatchdogRun = true
+    _G.__KAISAR_V583._charWatchdog = task.spawn(function()
+        while _G.__KAISAR_V583 and _G.__KAISAR_V583._charWatchdogRun do
+            task.wait(5)
+            if not _G.__KAISAR_V583 or not _G.__KAISAR_V583._charWatchdogRun then break end
+            if not S._conns.charAdded then
+                spcall(function()
+                    track("charAdded", LP.CharacterAdded:Connect(onCharacterAdded))
+                end)
+            end
         end
-    end
-end)
+    end)
+end
 
 -- (единственный хоткей Q вынесен в конец файла — там уже доступна forceTPSpawn)
 
 -- ═══════════ SCAN ENGINE ═══════════
+-- forward (нужно снаружи этого блока)
+local scanAllProgressive
 do
     local function rebuildItemIndex()
         local oi = setmetatable({}, {__mode = "k"})
@@ -1561,7 +1583,7 @@ do
         return ok2 and res == true
     end
 
-    local function scanAllProgressive(onProgress)
+    scanAllProgressive = function(onProgress)
         S.ScanAbort = false
         local t0 = tick()
         S.Items = {}
@@ -1683,6 +1705,8 @@ end
 
 -- ═══════════ INCREMENTAL SCAN ═══════════
 -- Новые объекты в workspace попадают в очередь и добавляются в S.Items без полного скана
+-- forward (нужно снаружи этого блока)
+local processIncQueue
 do
     local function tryAddItem(o)
         if not o or o == WS then return false end
@@ -1720,7 +1744,7 @@ do
         return true
     end
 
-    local function processIncQueue()
+    processIncQueue = function()
         local q = S.Inc.queue
         S.Inc.scheduled = false
         if S.ScanRunning then return end -- копится в очереди, разберём после полного скана
@@ -1736,21 +1760,23 @@ do
             task.delay(0.15, function() spcall(processIncQueue) end)
         end
     end
+
+    track("incScanAdded", WS.DescendantAdded:Connect(function(o)
+        if not S.Incremental then return end
+        local q = S.Inc.queue
+        if #q >= 500 then return end
+        -- во время полного скана тоже копим в очередь, разберём сразу после него
+        table.insert(q, o)
+        if not S.ScanRunning and not S.Inc.scheduled then
+            S.Inc.scheduled = true
+            task.delay(0.25, function() spcall(processIncQueue) end)
+        end
+    end))
 end
 
-track("incScanAdded", WS.DescendantAdded:Connect(function(o)
-    if not S.Incremental then return end
-    local q = S.Inc.queue
-    if #q >= 500 then return end
-    -- во время полного скана тоже копим в очередь, разберём сразу после него
-    table.insert(q, o)
-    if not S.ScanRunning and not S.Inc.scheduled then
-        S.Inc.scheduled = true
-        task.delay(0.25, function() spcall(processIncQueue) end)
-    end
-end))
-
 -- ═══════════ GRAB + VERIFY ═══════════
+-- forward (нужно снаружи этого блока)
+local stealOne
 do
     local function grabAndVerify(o, holdBarFrame, holdBarFill)
         if not o or not o.Parent then return false, "пропал" end
@@ -1890,7 +1916,7 @@ do
         return false, "нет пути"
     end
 
-    local function stealOne(item, holdBarFrame, holdBarFill)
+    stealOne = function(item, holdBarFrame, holdBarFill)
         if not item or not item.obj or not item.obj.Parent then return false, "пропал" end
         if not getRoot() then return false, "нет персонажа" end
         if not S.SpawnPos then
@@ -1932,8 +1958,10 @@ do
 end
 
 -- ═══════════ AUTOFARM v2 ═══════════
+-- forward (нужно снаружи этого блока)
+local AUTOFARM_MAX_RETRIES, startAutoFarm, stopAutoFarm
 do
-    local AUTOFARM_MAX_RETRIES = 3
+    AUTOFARM_MAX_RETRIES = 3
     local _afSaveTick = 0
 
     local function pickAutofarmTarget()
@@ -2046,7 +2074,7 @@ do
         end
     end
 
-    local function startAutoFarm()
+    startAutoFarm = function()
         if S.AutoFarm.thread then return end
         S.AutoFarm.on = true
         _afSaveTick = tick()
@@ -2059,7 +2087,7 @@ do
         _G.__KAISAR_V583._autoFarmThread = S.AutoFarm.thread
     end
 
-    local function stopAutoFarm()
+    stopAutoFarm = function()
         S.AutoFarm.on = false
         S.AutoFarm.current = nil
         if S.AutoFarm.thread then
@@ -2085,10 +2113,12 @@ tpBurst = mk("Frame", { Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0)
     BackgroundColor3 = C.green, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 152 }, gui)
 
 -- ═══════════ ITEM ESP ═══════════
+-- forward (нужно снаружи этого блока)
+local startItemESP, stopItemESP
 do
     local ESP_MAX_ITEMS = 150
-    local function startItemESP() S.ItemESP.on = true; if refreshItemESP then spcall(refreshItemESP) end end
-    local function stopItemESP() S.ItemESP.on = false; if refreshItemESP then spcall(refreshItemESP) end end
+    startItemESP = function() S.ItemESP.on = true; if refreshItemESP then spcall(refreshItemESP) end end
+    stopItemESP = function() S.ItemESP.on = false; if refreshItemESP then spcall(refreshItemESP) end end
 
     local function getAdornee(item)
         local o = item.obj
@@ -2197,20 +2227,22 @@ do
 end
 
 -- ═══════════ HOLD BAR / LOAD OVERLAY ═══════════
+-- forward (нужно снаружи этого блока)
+local holdBarFrame, holdBarFill, loadOverlay, showLoadOverlay, updateLoadProgress, hideLoadOverlay
 do
-    local holdBarFrame = mk("Frame", {
+    holdBarFrame = mk("Frame", {
         Size = UDim2.new(0, 300, 0, 14), Position = UDim2.new(0.5, -150, 1, -80),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 160, Visible = false,
     }, gui)
     round(holdBarFrame, 7); stroke(holdBarFrame, C.cyan, 2, 0)
-    local holdBarFill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.cyan,
+    holdBarFill = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.cyan,
         BorderSizePixel = 0, ZIndex = 161 }, holdBarFrame)
     round(holdBarFill, 7); grad(holdBarFill, C.cyan, C.green, 0)
     mk("TextLabel", { Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, -1, -6),
         BackgroundTransparency = 1, Text = "УДЕРЖИВАЙ E", TextColor3 = C.cyan,
         Font = Enum.Font.GothamBlack, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 161 }, holdBarFrame)
 
-    local loadOverlay = mk("Frame", {
+    loadOverlay = mk("Frame", {
         Size = UDim2.new(1,0,1,0), Position = UDim2.new(0,0,0,0),
         BackgroundColor3 = Color3.fromRGB(0,0,0), BackgroundTransparency = 0.4,
         BorderSizePixel = 0, ZIndex = 200, Visible = false,
@@ -2243,7 +2275,7 @@ do
         BackgroundTransparency = 1, Text = "", TextColor3 = C.cyan,
         Font = Enum.Font.GothamMedium, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 203 }, loadCard)
 
-    local function showLoadOverlay()
+    showLoadOverlay = function()
         spcall(function()
             loadOverlay.Visible = true; loadOverlay.BackgroundTransparency = 0.4
             loadProgFill.Size = UDim2.new(0, 0, 1, 0); loadCount.Text = "0 / 0"
@@ -2256,7 +2288,7 @@ do
             end
         end)
     end
-    local function updateLoadProgress(i, total, found)
+    updateLoadProgress = function(i, total, found)
         spcall(function()
             local pct = total > 0 and (i/total) or 0
             loadProgFill.Size = UDim2.new(pct, 0, 1, 0)
@@ -2269,34 +2301,36 @@ do
                 bk.tool or 0, bk.touch or 0, bk.npc or 0, bk.location or 0)
         end)
     end
-    local function hideLoadOverlay()
+    hideLoadOverlay = function()
         spcall(function() loadOverlay.Visible = false end)
     end
 end
 
+-- ═══════════ MAIN WINDOW ═══════════
+-- forward (нужно снаружи этого блока)
+local WIN_W, WIN_H, COLL_W, COLL_H, shadow, win, syncShadow, header, logoF, titleL, verBadge, statusL, setMinimized, mkHeaderBtn
 do
-    -- ═══════════ MAIN WINDOW ═══════════
-    local WIN_W, WIN_H = 480, 660
-    local COLL_W, COLL_H = 260, 50
+    WIN_W, WIN_H = 480, 660
+    COLL_W, COLL_H = 260, 50
 
     local winX = S.WinXSaved and S.WinX or 100
     local winY = S.WinYSaved and S.WinY or 100
 
-    local shadow = mk("Frame", {
+    shadow = mk("Frame", {
         Size = UDim2.new(0, WIN_W, 0, WIN_H),
         Position = UDim2.new(0, winX, 0, winY + 6),
         BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.55, BorderSizePixel = 0, ZIndex = 0,
     }, gui)
     round(shadow, 14)
 
-    local win = mk("Frame", {
+    win = mk("Frame", {
         Size = UDim2.new(0, WIN_W, 0, WIN_H),
         Position = UDim2.new(0, winX, 0, winY),
         BackgroundColor3 = C.bg, BorderSizePixel = 0, Active = true, ClipsDescendants = true, ZIndex = 1,
     }, gui)
     round(win, 12); stroke(win, C.border, 1, 0.15)
 
-    local function syncShadow(off)
+    syncShadow = function(off)
         if not shadow then return end
         spcall(function()
             shadow.Position = UDim2.new(win.Position.X.Scale, win.Position.X.Offset,
@@ -2305,7 +2339,7 @@ do
         end)
     end
 
-    local header = mk("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = C.card,
+    header = mk("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = C.card,
         BorderSizePixel = 0, ZIndex = 2 }, win)
     round(header, 12)
     grad(header, C.card, C.bg, 90)
@@ -2314,28 +2348,28 @@ do
         BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 5 }, header)
     round(accentBar, 1); gradTri(accentBar, C.accent, C.neon, C.accent2, 0)
 
-    local logoF = mk("Frame", { Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(0, 10, 0, 10),
+    logoF = mk("Frame", { Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(0, 10, 0, 10),
         BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 3 }, header)
     round(logoF, 9); gradTri(logoF, C.accent, C.neon, C.accent2, 135)
     stroke(logoF, C.neon, 1, 0.55)
     mk("TextLabel", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "K",
         TextColor3 = Color3.new(1,1,1), Font = Enum.Font.GothamBlack, TextSize = 17, ZIndex = 4 }, logoF)
 
-    local titleL = mk("TextLabel", { Size = UDim2.new(0, 200, 0, 18), Position = UDim2.new(0, 48, 0, 7),
+    titleL = mk("TextLabel", { Size = UDim2.new(0, 200, 0, 18), Position = UDim2.new(0, 48, 0, 7),
         BackgroundTransparency = 1, Text = "KAISAR", TextColor3 = C.text,
         Font = Enum.Font.GothamBlack, TextSize = 15, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
-    local verBadge = mk("TextLabel", { Size = UDim2.new(0, 130, 0, 10), Position = UDim2.new(0, 49, 0, 26),
+    verBadge = mk("TextLabel", { Size = UDim2.new(0, 130, 0, 10), Position = UDim2.new(0, 49, 0, 26),
         BackgroundTransparency = 1, Text = "LITE  ·  v58.3", TextColor3 = C.accent,
         Font = Enum.Font.GothamBold, TextSize = 8, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 3 }, header)
 
-    local statusL = mk("TextLabel", { Size = UDim2.new(1, -74, 0, 18), Position = UDim2.new(0, 12, 0.5, -9),
+    statusL = mk("TextLabel", { Size = UDim2.new(1, -74, 0, 18), Position = UDim2.new(0, 12, 0.5, -9),
         BackgroundTransparency = 1, Text = "ожидание", TextColor3 = C.accent,
         Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
         TextTruncate = Enum.TextTruncate.AtEnd, Visible = false, ZIndex = 3 }, header)
 
-    local setMinimized
-    local function mkHeaderBtn(text, x, cb)
+    setMinimized = setMinimized
+    mkHeaderBtn = function(text, x, cb)
         local b = mk("TextButton", { Size = UDim2.new(0, 24, 0, 24), Position = UDim2.new(1, x, 0.5, -12),
             BackgroundColor3 = C.card2, BorderSizePixel = 0, Text = text, TextColor3 = C.text,
             Font = Enum.Font.GothamBold, TextSize = 12, AutoButtonColor = false, Active = true, ZIndex = 4 }, header)
@@ -2346,6 +2380,8 @@ do
 end
 
 -- ═══════════ CLEANUP ═══════════
+-- forward (нужно снаружи этого блока)
+local minBtn, progBg
 do
     local function cleanupAll()
         pcall(stopAutoFarm)
@@ -2372,7 +2408,7 @@ do
     end
     _G.__KAISAR_V583._cleanup = cleanupAll
 
-    local minBtn = mkHeaderBtn("−", -58, function() setMinimized(not S.Minimized) end)
+    minBtn = mkHeaderBtn("−", -58, function() setMinimized(not S.Minimized) end)
     addHover(minBtn, minBtn, function() return C.card2 end, function() return C.hover end)
     local closeBtn = mkHeaderBtn("✕", -30, function()
         saveCfg(); saveProg(); cleanupAll(); gui:Destroy(); _G.__KAISAR_V583 = nil
@@ -2381,25 +2417,27 @@ do
     closeBtn.TextColor3 = Color3.new(1, 1, 1)
     addHover(closeBtn, closeBtn, function() return C.red end, function() return C.red:Lerp(Color3.new(1,1,1), 0.18) end)
 
-    local progBg = mk("Frame", { Size = UDim2.new(1, -20, 0, 3), Position = UDim2.new(0, 10, 0, 47),
+    progBg = mk("Frame", { Size = UDim2.new(1, -20, 0, 3), Position = UDim2.new(0, 10, 0, 47),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 3 }, header)
     round(progBg, 2)
     progressBar = mk("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.green,
         BorderSizePixel = 0, ZIndex = 4 }, progBg)
     round(progressBar, 2); gradTri(progressBar, C.green, C.cyan, C.accent, 0)
-
 end
+
 -- ═══════════ TABS ═══════════
+-- forward (нужно снаружи этого блока)
+local tabBar, contentHost, switchTab, addTab
 do
     local TAB_COUNT = 4
-    local tabBar = mk("Frame", { Size = UDim2.new(1, -16, 0, 30), Position = UDim2.new(0, 8, 0, 60),
+    tabBar = mk("Frame", { Size = UDim2.new(1, -16, 0, 30), Position = UDim2.new(0, 8, 0, 60),
         BackgroundColor3 = C.bgDeep, BorderSizePixel = 0, ZIndex = 2 }, win)
     round(tabBar, 9); stroke(tabBar, C.border, 1, 0.5); pad(tabBar, 4)
     mk("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Horizontal,
         Padding = UDim.new(0, 4), VerticalAlignment = Enum.VerticalAlignment.Center }, tabBar)
 
     local tabFrames, tabButtons = {}, {}
-    local contentHost = mk("Frame", { Size = UDim2.new(1, -12, 1, -104), Position = UDim2.new(0, 6, 0, 96),
+    contentHost = mk("Frame", { Size = UDim2.new(1, -12, 1, -104), Position = UDim2.new(0, 6, 0, 96),
         BackgroundTransparency = 1, ZIndex = 2 }, win)
 
     local function makeScroll()
@@ -2411,7 +2449,7 @@ do
         return sf
     end
 
-    local function switchTab(name)
+    switchTab = function(name)
         if not tabFrames[name] then name = "farm" end
         S.ActiveTab = name
         for k, f in pairs(tabFrames) do f.Visible = (k == name) end
@@ -2427,7 +2465,7 @@ do
         if name == "vals" and S._scanVals then spcall(S._scanVals) end
         saveCfg()
     end
-    local function addTab(name, label, icon)
+    addTab = function(name, label, icon)
         local btn = mk("TextButton", { Size = UDim2.new(1/TAB_COUNT, -4, 1, 0),
             BackgroundColor3 = C.bgDeep, BorderSizePixel = 0,
             Text = (icon or "").." "..label, TextColor3 = C.text2,
@@ -2703,12 +2741,14 @@ local function cycleBtn(parent, label, options, initIdx, cb, order, height)
 end
 
 -- ═══════════ ITEM LIST + LOCATION FILTER ═══════════
+-- forward (нужно снаружи этого блока)
+local itemListSF, itemListStats, SORTERS, _listRenderSeq
 do
-    local itemListSF, itemListStats
+    itemListSF, itemListStats = itemListSF, itemListStats
 
     -- Компараторы списка: единая таблица, чтобы сортировка была предсказуемой и с tie-break по дистанции
     local KIND_RANK = {fruit=1, egg=2, prompt=3, click=4, tool=5, touch=6, npc=7, location=8}
-    local SORTERS = {
+    SORTERS = {
         dist_asc  = function(a, b) if a.dist ~= b.dist then return a.dist < b.dist end return a.uid < b.uid end,
         dist_desc = function(a, b) if a.dist ~= b.dist then return a.dist > b.dist end return a.uid < b.uid end,
         name_asc  = function(a, b)
@@ -2739,7 +2779,7 @@ do
         end,
     }
 
-    local _listRenderSeq = 0
+    _listRenderSeq = 0
 end
 refreshItemList = function()
     if not itemListSF then return end
@@ -2850,6 +2890,8 @@ refreshItemList = function()
 end
 
 -- ═══════════ TAB FARM ═══════════
+-- forward (нужно снаружи этого блока)
+local wpHost, refreshWaypointList, addWaypoint
 do
     local scanBtn
     local function startScan()
@@ -2922,8 +2964,8 @@ do
     end
 
     -- Точки (waypoints)
-    local wpHost
-    local function refreshWaypointList()
+    wpHost = wpHost
+    refreshWaypointList = function()
         if not wpHost then return end
         for _, c in ipairs(wpHost:GetChildren()) do
             if c:IsA("Frame") then c:Destroy() end
@@ -2986,7 +3028,7 @@ do
         end
     end
 
-    local function addWaypoint()
+    addWaypoint = function()
         local r = getRoot()
         if not r then
             sound(SFX.fail)
@@ -3277,6 +3319,8 @@ end, 11)
 -- Сканирует числовые значения игры (leaderstats, статы игрока, атрибуты, Humanoid,
 -- значения с «валютными» именами в PlayerGui/ReplicatedStorage) и на каждое
 -- найденное значение автоматически создаёт ползунок для изменения.
+-- forward (нужно снаружи этого блока)
+local readVal, valHost, valBadge, renderValList, scanValsAndRender
 do
     local VAL_HINTS = {"coin","cash","gem","gold","money","token","credit","crystal","diamond","ruby","shard","soul",
         "energy","stamina","mana","power","speed","xp","exp","level","point","ticket","key","fuel","health","hp",
@@ -3318,7 +3362,7 @@ do
         if valHas(low, VAL_SPEED_WORDS) then return 0, 500, 1 end
         return 0, math.max(1000, valNiceMax(v)), -1
     end
-    local function readVal(e)
+    readVal = function(e)
         if e.kind == "value" or e.kind == "strvalue" then
             if e.obj and e.obj.Parent then
                 local ok, v = pcall(function() return e.obj.Value end)
@@ -3473,7 +3517,7 @@ do
         return #list
     end
 
-    local valHost, valBadge
+    valHost, valBadge = valHost, valBadge
     local valRenderSeq = 0
 
     local function fmtRaw(v)
@@ -3596,7 +3640,7 @@ do
         return row
     end
 
-    local function renderValList()
+    renderValList = function()
         if not valHost then return end
         valRenderSeq = valRenderSeq + 1
         -- отключаем коннекты прошлых слайдеров и чистим строки
@@ -3631,7 +3675,7 @@ do
         end
     end
 
-    local function scanValsAndRender()
+    scanValsAndRender = function()
         local n = scanVals()
         renderValList()
         if n > 0 then
@@ -3665,65 +3709,65 @@ end
 do
     local _uiTick = 0
     local _lastToastText = ""
+    track("uiTick", RunService.Heartbeat:Connect(function()
+        if tick() - _uiTick < 0.5 then return end
+        _uiTick = tick()
+        spcall(function()
+            local total, taken, failed = 0, 0, 0
+            for _, it in ipairs(S.Items) do
+                if it.kind ~= "location" then
+                    total = total + 1
+                    if S.Progress[it.key] then taken = taken + 1
+                    elseif (S.AutoFarm.failed[it.key] or 0) >= AUTOFARM_MAX_RETRIES then
+                        failed = failed + 1
+                    end
+                end
+            end
+            if afTotalBadge then afTotalBadge.Text = ("цели: %d"):format(total) end
+            if afTakenBadge then afTakenBadge.Text = ("взято: %d"):format(taken) end
+            if afFailBadge then afFailBadge.Text = ("провалено: %d"):format(failed) end
+            if afStatusBadge then
+                local cur = S.AutoFarm.current
+                if S.AutoFarm.on and cur then
+                    afStatusBadge.Text = ("→ %s · %s"):format(tostring(cur.name), fmtDist(cur.dist or 0))
+                else
+                    afStatusBadge.Text = (S._lastEventText ~= "" and S._lastEventText or "—")
+                end
+            end
+            -- тост при смене события (кроме спама автофарма)
+            if S._lastEventText ~= _lastToastText then
+                _lastToastText = S._lastEventText
+                if _lastToastText ~= ""
+                   and not string.find(_lastToastText, "Автофарм ✓", 1, true)
+                   and not string.find(_lastToastText, "Автофарм ✗", 1, true) then
+                    toast(_lastToastText, C.accent)
+                end
+            end
+            if S.Inc.dirty and not S.ScanRunning and tick() - (S._lastListRefresh or 0) > 1.2 then
+                S.Inc.dirty = false
+                S._lastListRefresh = tick()
+                spcall(refreshItemList)
+                if locDD then spcall(locDD.Refresh) end
+                if S.ItemESP.on and refreshItemESP then spcall(refreshItemESP) end
+            end
+            -- живая синхронизация ползунков вкладки «Ресурсы», если игра сама меняет значения
+            if S.ActiveTab == "vals" and #S.Vals.rows > 0 then
+                for _, row in ipairs(S.Vals.rows) do
+                    local e = row.entry
+                    local cur = readVal(e)
+                    if cur ~= nil and math.abs(cur - (row.lastSet or cur)) > 0.001 then
+                        row.lastSet = cur
+                        if row.setVal then spcall(row.setVal, cur, false) end
+                    end
+                end
+            end
+            if S.Minimized then
+                local state = S.AutoFarm.on and "АФ" or (S.ScanRunning and "скан" or "ожидание")
+                statusL.Text = ("Kaisar · %d поз. · %s"):format(#S.Items, state)
+            end
+        end)
+    end))
 end
-track("uiTick", RunService.Heartbeat:Connect(function()
-    if tick() - _uiTick < 0.5 then return end
-    _uiTick = tick()
-    spcall(function()
-        local total, taken, failed = 0, 0, 0
-        for _, it in ipairs(S.Items) do
-            if it.kind ~= "location" then
-                total = total + 1
-                if S.Progress[it.key] then taken = taken + 1
-                elseif (S.AutoFarm.failed[it.key] or 0) >= AUTOFARM_MAX_RETRIES then
-                    failed = failed + 1
-                end
-            end
-        end
-        if afTotalBadge then afTotalBadge.Text = ("цели: %d"):format(total) end
-        if afTakenBadge then afTakenBadge.Text = ("взято: %d"):format(taken) end
-        if afFailBadge then afFailBadge.Text = ("провалено: %d"):format(failed) end
-        if afStatusBadge then
-            local cur = S.AutoFarm.current
-            if S.AutoFarm.on and cur then
-                afStatusBadge.Text = ("→ %s · %s"):format(tostring(cur.name), fmtDist(cur.dist or 0))
-            else
-                afStatusBadge.Text = (S._lastEventText ~= "" and S._lastEventText or "—")
-            end
-        end
-        -- тост при смене события (кроме спама автофарма)
-        if S._lastEventText ~= _lastToastText then
-            _lastToastText = S._lastEventText
-            if _lastToastText ~= ""
-               and not string.find(_lastToastText, "Автофарм ✓", 1, true)
-               and not string.find(_lastToastText, "Автофарм ✗", 1, true) then
-                toast(_lastToastText, C.accent)
-            end
-        end
-        if S.Inc.dirty and not S.ScanRunning and tick() - (S._lastListRefresh or 0) > 1.2 then
-            S.Inc.dirty = false
-            S._lastListRefresh = tick()
-            spcall(refreshItemList)
-            if locDD then spcall(locDD.Refresh) end
-            if S.ItemESP.on and refreshItemESP then spcall(refreshItemESP) end
-        end
-        -- живая синхронизация ползунков вкладки «Ресурсы», если игра сама меняет значения
-        if S.ActiveTab == "vals" and #S.Vals.rows > 0 then
-            for _, row in ipairs(S.Vals.rows) do
-                local e = row.entry
-                local cur = readVal(e)
-                if cur ~= nil and math.abs(cur - (row.lastSet or cur)) > 0.001 then
-                    row.lastSet = cur
-                    if row.setVal then spcall(row.setVal, cur, false) end
-                end
-            end
-        end
-        if S.Minimized then
-            local state = S.AutoFarm.on and "АФ" or (S.ScanRunning and "скан" or "ожидание")
-            statusL.Text = ("Kaisar · %d поз. · %s"):format(#S.Items, state)
-        end
-    end)
-end))
 
 -- ═══════════ HOTKEY: только Q — ТП на спавн ═══════════
 track("hotkeys", UIS.InputBegan:Connect(function(input, gameProcessed)
