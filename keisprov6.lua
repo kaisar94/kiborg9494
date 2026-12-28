@@ -21,18 +21,19 @@
 --   - prompt-ветка grabAndVerify реально проверяет, что промпт исчез
 --   - TouchInterest убран (не репликуется на клиент), остался TouchTransmitter
 --   - свёрнутая шапка не обрезается, заголовок не наезжает на статус
---   - HOTKEY: Q — мгновенный ТП на спавн (не срабатывает при вводе текста)
+--   - HOTKEY: Q — мгновенный ТП на спавн (не срабатывает при вводе текста); других хоткеев нет
 --   - Тумблеры «Возврат на спавн после сбора» и «Сначала добирать текущую локацию» (TSP-лайт)
---   - Настраиваемые хоткеи: спавн, TP к ближайшему предмету, рескан, автофарм, fly, скрыть окно
 --   - Точки (waypoints): сохранить текущую позицию, список, TP/удаление, хранятся в конфиге
 --   - Инкрементальный скан: новые объекты подхватываются через DescendantAdded без полного скана
 --   - Редизайн: тень окна, градиентная шапка, hover-подсветка, тосты, крупные радиусы и акценты
 --   - 5 тем (Nebula / Aurora / Ember / Toxic / Mono), живое переключение в «Админ → Тема», хранится в конфиге
 --   - Компактный UI: окно 480×660, шапка 52px, таб-бар 30px, примитивы 24–36px, строки списков 28–30px
---   - Тема по умолчанию — Nebula (индиго + фиолет/фуксия), у всех палитр поднят контраст текста и границ
+--   - Приглушённые палитры без «кислотных» цветов: мягкий текст, тонированные кнопки (фон+цветной текст),
+--     пересчёт производных цветов через themeHook при смене темы
 --   - Сканер: обход дерева с пропуском поддеревьев (свой персонаж/рюкзак/чужие), дешёвый префильтр,
 --     дедуп по ключу, стоп-скан по повторному нажатию, очередь новых объектов во время скана
 --   - Сортировка списка: + «новые», + «невзятые», тип/локация с tie-break по дистанции, свежие дистанции
+--   - Список предметов показывает ВЕСЬ найденный результат (без лимита 200), отрисовка партиями по 150
 --   - Автофарм: порядок обхода «дальние сначала» (по умолчанию) / «ближние сначала», бейдж текущей цели
 
 -- ═══════════ RE-INJECT GUARD ═══════════
@@ -125,7 +126,7 @@ local S = {
     Incremental=true, Inc={queue={}, scheduled=false, dirty=false},
     _uidSeq=0, _objIndex=setmetatable({}, {__mode="k"}), _keyIndex={},
     Waypoints={},
-    Hotkeys={spawn="Q", tpNearest="E", rescan="R", autoFarm="X", fly="F", ui="H"},
+    Hotkeys={spawn="Q"}, -- единственный хоткей: Q — ТП на спавн
     _itemRows = {},
 }
 
@@ -186,51 +187,51 @@ local THEME_KEYS = {"bg","bgDeep","card","card2","hover","accent","accent2","neo
 local THEME_ORDER = {"nebula", "aurora", "ember", "toxic", "mono"}
 local THEME_LABELS = { nebula = "Nebula", aurora = "Aurora", ember = "Ember", toxic = "Toxic", mono = "Mono" }
 local THEMES = {
-    -- Nebula (по умолчанию): глубокий индиго + фиолетово-фуксиевые акценты
+    -- Nebula (по умолчанию): приглушённый сумеречный сланец + мягкий лавандово-сиреневый акцент
     nebula = {
-        bg=Color3.fromRGB(10,9,20), bgDeep=Color3.fromRGB(5,4,11), card=Color3.fromRGB(19,17,36),
-        card2=Color3.fromRGB(28,25,52), hover=Color3.fromRGB(45,40,82),
-        accent=Color3.fromRGB(139,92,246), accent2=Color3.fromRGB(236,72,153), neon=Color3.fromRGB(196,181,253),
-        cyan=Color3.fromRGB(34,211,238), green=Color3.fromRGB(52,211,153), red=Color3.fromRGB(251,113,133),
-        gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(242,244,255), text2=Color3.fromRGB(172,180,216),
-        dim=Color3.fromRGB(118,126,166), border=Color3.fromRGB(45,42,86), border2=Color3.fromRGB(70,65,124),
+        bg=Color3.fromRGB(16,17,24), bgDeep=Color3.fromRGB(11,12,18), card=Color3.fromRGB(23,25,35),
+        card2=Color3.fromRGB(30,33,46), hover=Color3.fromRGB(40,44,62),
+        accent=Color3.fromRGB(124,134,196), accent2=Color3.fromRGB(176,142,190), neon=Color3.fromRGB(170,178,214),
+        cyan=Color3.fromRGB(128,170,190), green=Color3.fromRGB(106,176,144), red=Color3.fromRGB(198,112,120),
+        gold=Color3.fromRGB(196,170,108), orange=Color3.fromRGB(196,146,110),
+        text=Color3.fromRGB(214,218,230), text2=Color3.fromRGB(150,157,178),
+        dim=Color3.fromRGB(110,116,138), border=Color3.fromRGB(40,44,60), border2=Color3.fromRGB(58,64,86),
     },
     aurora = {
-        bg=Color3.fromRGB(8,14,22), bgDeep=Color3.fromRGB(4,8,14), card=Color3.fromRGB(15,24,36),
-        card2=Color3.fromRGB(22,35,52), hover=Color3.fromRGB(34,54,80),
-        accent=Color3.fromRGB(56,189,248), accent2=Color3.fromRGB(45,212,191), neon=Color3.fromRGB(125,211,252),
-        cyan=Color3.fromRGB(103,232,249), green=Color3.fromRGB(52,211,153), red=Color3.fromRGB(248,113,113),
-        gold=Color3.fromRGB(251,191,36), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(236,244,252), text2=Color3.fromRGB(156,178,202),
-        dim=Color3.fromRGB(102,126,150), border=Color3.fromRGB(34,52,76), border2=Color3.fromRGB(54,80,112),
+        bg=Color3.fromRGB(14,20,26), bgDeep=Color3.fromRGB(9,14,19), card=Color3.fromRGB(20,28,36),
+        card2=Color3.fromRGB(27,37,47), hover=Color3.fromRGB(36,48,62),
+        accent=Color3.fromRGB(98,158,178), accent2=Color3.fromRGB(112,168,152), neon=Color3.fromRGB(150,200,212),
+        cyan=Color3.fromRGB(120,180,196), green=Color3.fromRGB(104,174,142), red=Color3.fromRGB(196,112,118),
+        gold=Color3.fromRGB(196,172,110), orange=Color3.fromRGB(196,148,112),
+        text=Color3.fromRGB(210,220,228), text2=Color3.fromRGB(146,164,178),
+        dim=Color3.fromRGB(108,124,140), border=Color3.fromRGB(36,48,60), border2=Color3.fromRGB(54,70,86),
     },
     ember = {
-        bg=Color3.fromRGB(17,11,10), bgDeep=Color3.fromRGB(10,6,5), card=Color3.fromRGB(30,19,17),
-        card2=Color3.fromRGB(43,27,23), hover=Color3.fromRGB(68,42,34),
-        accent=Color3.fromRGB(251,113,58), accent2=Color3.fromRGB(244,63,94), neon=Color3.fromRGB(253,186,116),
-        cyan=Color3.fromRGB(252,165,120), green=Color3.fromRGB(74,222,128), red=Color3.fromRGB(248,113,113),
-        gold=Color3.fromRGB(253,224,71), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(250,242,236), text2=Color3.fromRGB(196,170,158),
-        dim=Color3.fromRGB(146,116,104), border=Color3.fromRGB(68,42,34), border2=Color3.fromRGB(98,62,50),
+        bg=Color3.fromRGB(22,17,16), bgDeep=Color3.fromRGB(15,11,10), card=Color3.fromRGB(32,24,22),
+        card2=Color3.fromRGB(42,31,28), hover=Color3.fromRGB(56,42,37),
+        accent=Color3.fromRGB(196,124,96), accent2=Color3.fromRGB(186,108,122), neon=Color3.fromRGB(216,168,140),
+        cyan=Color3.fromRGB(200,168,148), green=Color3.fromRGB(128,174,134), red=Color3.fromRGB(198,110,110),
+        gold=Color3.fromRGB(200,172,110), orange=Color3.fromRGB(200,150,108),
+        text=Color3.fromRGB(228,218,212), text2=Color3.fromRGB(176,158,148),
+        dim=Color3.fromRGB(136,116,106), border=Color3.fromRGB(58,42,36), border2=Color3.fromRGB(82,60,50),
     },
     toxic = {
-        bg=Color3.fromRGB(8,14,11), bgDeep=Color3.fromRGB(4,8,6), card=Color3.fromRGB(16,26,21),
-        card2=Color3.fromRGB(24,38,30), hover=Color3.fromRGB(38,62,48),
-        accent=Color3.fromRGB(52,211,153), accent2=Color3.fromRGB(163,230,53), neon=Color3.fromRGB(190,242,100),
-        cyan=Color3.fromRGB(110,231,183), green=Color3.fromRGB(74,222,128), red=Color3.fromRGB(248,113,113),
-        gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(232,244,236), text2=Color3.fromRGB(152,176,162),
-        dim=Color3.fromRGB(102,126,112), border=Color3.fromRGB(38,58,46), border2=Color3.fromRGB(56,84,68),
+        bg=Color3.fromRGB(16,21,18), bgDeep=Color3.fromRGB(11,15,12), card=Color3.fromRGB(23,31,26),
+        card2=Color3.fromRGB(30,41,34), hover=Color3.fromRGB(40,54,44),
+        accent=Color3.fromRGB(112,176,144), accent2=Color3.fromRGB(158,184,104), neon=Color3.fromRGB(176,208,142),
+        cyan=Color3.fromRGB(128,184,166), green=Color3.fromRGB(110,178,136), red=Color3.fromRGB(196,112,112),
+        gold=Color3.fromRGB(196,172,104), orange=Color3.fromRGB(196,148,108),
+        text=Color3.fromRGB(212,224,216), text2=Color3.fromRGB(148,166,154),
+        dim=Color3.fromRGB(108,126,114), border=Color3.fromRGB(38,52,42), border2=Color3.fromRGB(56,76,62),
     },
     mono = {
-        bg=Color3.fromRGB(12,12,13), bgDeep=Color3.fromRGB(7,7,8), card=Color3.fromRGB(22,22,24),
-        card2=Color3.fromRGB(32,32,35), hover=Color3.fromRGB(50,50,56),
-        accent=Color3.fromRGB(212,212,216), accent2=Color3.fromRGB(148,148,158), neon=Color3.fromRGB(244,244,245),
-        cyan=Color3.fromRGB(200,200,208), green=Color3.fromRGB(134,239,172), red=Color3.fromRGB(248,113,113),
-        gold=Color3.fromRGB(250,204,21), orange=Color3.fromRGB(251,146,60),
-        text=Color3.fromRGB(242,242,245), text2=Color3.fromRGB(168,168,178),
-        dim=Color3.fromRGB(116,116,126), border=Color3.fromRGB(48,48,54), border2=Color3.fromRGB(68,68,76),
+        bg=Color3.fromRGB(17,17,19), bgDeep=Color3.fromRGB(12,12,14), card=Color3.fromRGB(24,24,27),
+        card2=Color3.fromRGB(32,32,36), hover=Color3.fromRGB(44,44,49),
+        accent=Color3.fromRGB(176,176,186), accent2=Color3.fromRGB(140,140,152), neon=Color3.fromRGB(206,206,214),
+        cyan=Color3.fromRGB(180,180,190), green=Color3.fromRGB(134,176,150), red=Color3.fromRGB(196,120,124),
+        gold=Color3.fromRGB(190,174,120), orange=Color3.fromRGB(190,152,124),
+        text=Color3.fromRGB(216,216,222), text2=Color3.fromRGB(152,152,162),
+        dim=Color3.fromRGB(112,112,122), border=Color3.fromRGB(42,42,48), border2=Color3.fromRGB(60,60,68),
     },
 }
 
@@ -241,6 +242,20 @@ local function copyTheme(name)
     for _, k in ipairs(THEME_KEYS) do C[k] = t[k] end
 end
 copyTheme("nebula")
+
+-- Реестр «производных» цветов (тинты, смеси), которые не перекрашиваются по совпадению палитры:
+-- объект -> функция пересчёта от текущей C. Слабые ключи, чтобы удалённые строки не текли.
+local _themeHooks = setmetatable({}, {__mode = "k"})
+local function themeHook(obj, fn)
+    _themeHooks[obj] = fn
+    return obj
+end
+local function themeKeyOf(col)
+    for _, k in ipairs(THEME_KEYS) do
+        if C[k] == col then return k end
+    end
+    return nil
+end
 
 -- Живая смена темы: перекрашивает уже созданные элементы по совпадению палитры
 local function applyTheme(name)
@@ -290,6 +305,10 @@ local function applyTheme(name)
             end)
         end
     end
+    -- пересчёт производных цветов (тинтованные кнопки и т.п.)
+    for obj, fn in pairs(_themeHooks) do
+        if obj and obj.Parent then spcall(fn) end
+    end
     return true
 end
 
@@ -332,7 +351,7 @@ local function addHover(btn, target, baseFn, hoverFn)
     btn.MouseEnter:Connect(function()
         if not target or not target.Parent then return end
         base = target.BackgroundColor3
-        local tgt = hoverFn and hoverFn() or base:Lerp(Color3.new(1, 1, 1), 0.10)
+        local tgt = hoverFn and hoverFn() or base:Lerp(Color3.new(1, 1, 1), 0.07)
         spcall(function() tween(target, TweenInfo.new(0.12), {BackgroundColor3 = tgt}) end)
     end)
     btn.MouseLeave:Connect(function()
@@ -443,8 +462,6 @@ local function cfgSer()
             returnSpawn=S.AutoFarm.returnSpawn, locationQueue=S.AutoFarm.locationQueue,
             order=S.AutoFarm.order},
         Incremental=S.Incremental,
-        Hotkeys={spawn=S.Hotkeys.spawn, tpNearest=S.Hotkeys.tpNearest, rescan=S.Hotkeys.rescan,
-            autoFarm=S.Hotkeys.autoFarm, fly=S.Hotkeys.fly, ui=S.Hotkeys.ui},
         Waypoints=(function()
             local l = {}
             for _, w in ipairs(S.Waypoints) do
@@ -501,12 +518,7 @@ local function cfgApply(c)
         end
     end
     S.Incremental = c.Incremental ~= false
-    if type(c.Hotkeys) == "table" then
-        for _, k in ipairs({"spawn", "tpNearest", "rescan", "autoFarm", "fly", "ui"}) do
-            local v = c.Hotkeys[k]
-            if type(v) == "string" and #v > 0 then S.Hotkeys[k] = v end
-        end
-    end
+    S.Hotkeys.spawn = "Q" -- хоткей спавна всегда Q, старые конфиги игнорируем
     if type(c.Waypoints) == "table" then
         S.Waypoints = {}
         for _, w in ipairs(c.Waypoints) do
@@ -1496,7 +1508,7 @@ _G.__KAISAR_V583._charWatchdog = task.spawn(function()
     end
 end)
 
--- (хоткеи вынесены в конец файла — там уже доступны startScan/startAutoFarm и т.д.)
+-- (единственный хоткей Q вынесен в конец файла — там уже доступна forceTPSpawn)
 
 -- ═══════════ SCAN ENGINE ═══════════
 local function rebuildItemIndex()
@@ -2555,14 +2567,27 @@ local function slider(parent, label, minv, maxv, def, cb, order, decimals)
     return st
 end
 local function button(parent, label, color, cb, order, height)
-    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 30), BackgroundColor3 = color or C.card2,
-        BorderSizePixel = 0, Text = label, TextColor3 = color and Color3.new(1,1,1) or C.text,
+    -- цветная кнопка: мягкий тонированный фон + цветной текст и обводка (не бьёт по глазам)
+    local ckey = color and themeKeyOf(color) or nil
+    local function colNow() return ckey and C[ckey] or color end
+    local function tintBase() return colNow():Lerp(C.bg, 0.80) end
+    local function tintHover() return colNow():Lerp(C.bg, 0.66) end
+    local function tintText() return colNow():Lerp(C.text, 0.35) end
+    local b = mk("TextButton", { Size = UDim2.new(1,0,0,height or 30),
+        BackgroundColor3 = color and tintBase() or C.card2,
+        BorderSizePixel = 0, Text = label, TextColor3 = color and tintText() or C.text,
         Font = Enum.Font.GothamBold, TextSize = 10, AutoButtonColor = false, Active = true,
         LayoutOrder = order or 0, ZIndex = 3 }, parent)
     round(b, 8)
     if color then
-        stroke(b, color, 1, 0.45)
-        addHover(b, b, nil, nil)
+        local bst = stroke(b, colNow(), 1, 0.55)
+        local function applyTint()
+            b.BackgroundColor3 = tintBase()
+            b.TextColor3 = tintText()
+            bst.Color = colNow()
+        end
+        themeHook(b, applyTint)
+        addHover(b, b, tintBase, tintHover)
     else
         stroke(b, C.border, 1, 0.35)
         addHover(b, b, function() return C.card2 end, function() return C.hover end)
@@ -2670,8 +2695,12 @@ local SORTERS = {
     end,
 }
 
+local _listRenderSeq = 0
 refreshItemList = function()
     if not itemListSF then return end
+    S._lastListRefresh = tick()
+    _listRenderSeq = _listRenderSeq + 1
+    local mySeq = _listRenderSeq
     for _, c in ipairs(itemListSF:GetChildren()) do
         if c:IsA("Frame") then c:Destroy() end
     end
@@ -2700,14 +2729,19 @@ refreshItemList = function()
         end
     end
     table.sort(list, SORTERS[sort] or SORTERS.dist_asc)
-    local MAX_ROWS = 200
-    local count = 0
-    for _, item in ipairs(list) do
-        if count >= MAX_ROWS then break end
-        count = count + 1
-        local row = mk("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C.card,
-            BorderSizePixel = 0, LayoutOrder = count, ZIndex = 3 }, itemListSF)
-        round(row, 7); stroke(row, C.border, 1, 0.35)
+    local totalShown = #list
+    if itemListStats then
+        itemListStats.Text = ("%d / %d"):format(totalShown, #S.Items)
+    end
+    pcall(function() itemListSF.AutomaticSize = Enum.AutomaticSize.None end)
+    itemListSF.Size = UDim2.new(1, 0, 0, 0)
+    if totalShown == 0 then return end
+
+    local ROW_H, GAP = 30, 3
+    local function buildRow(item, order)
+        local row = mk("Frame", { Size = UDim2.new(1, 0, 0, ROW_H), BackgroundColor3 = C.card,
+            BorderSizePixel = 0, LayoutOrder = order, ZIndex = 3 }, itemListSF)
+        round(row, 7); stroke(row, C.border, 1, 0.4)
         addHover(row, row, function() return C.card end, function() return C.card2 end)
         local kInfo = KIND_INFO[item.kind] or KIND_INFO.prompt
         local taken = S.Progress[item.key] == true
@@ -2723,15 +2757,20 @@ refreshItemList = function()
             TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 8,
             TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4 }, row)
         local tpBtn = mk("TextButton", { Size = UDim2.new(0, 28, 0, 22), Position = UDim2.new(1, -60, 0.5, -11),
-            BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "TP", TextColor3 = Color3.new(1,1,1),
+            BackgroundColor3 = C.accent:Lerp(C.bg, 0.74), BorderSizePixel = 0, Text = "TP",
+            TextColor3 = C.accent:Lerp(C.text, 0.35),
             Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, ZIndex = 5 }, row)
         round(tpBtn, 5)
+        themeHook(tpBtn, function()
+            tpBtn.BackgroundColor3 = C.accent:Lerp(C.bg, 0.74)
+            tpBtn.TextColor3 = C.accent:Lerp(C.text, 0.35)
+        end)
         tpBtn.MouseButton1Click:Connect(function()
             spcall(function() tpTo(item.pos + Vector3.new(0, 3, 0)) end)
         end)
         local markBtn = mk("TextButton", { Size = UDim2.new(0, 22, 0, 22), Position = UDim2.new(1, -28, 0.5, -11),
             BackgroundColor3 = taken and C.green or C.card2, BorderSizePixel = 0,
-            Text = taken and "✓" or "", TextColor3 = Color3.new(1,1,1),
+            Text = taken and "✓" or "", TextColor3 = taken and C.bgDeep or C.text2,
             Font = Enum.Font.GothamBlack, TextSize = 10, AutoButtonColor = false, ZIndex = 5 }, row)
         round(markBtn, 5)
         markBtn.MouseButton1Click:Connect(function()
@@ -2740,13 +2779,29 @@ refreshItemList = function()
         end)
         S._itemRows[item.uid] = { nm = nm, markBtn = markBtn, row = row }
     end
-    if itemListStats then
-        if #list > count then
-            itemListStats.Text = ("%d / %d  (показаны первые %d)"):format(count, #S.Items, count)
-        else
-            itemListStats.Text = ("%d / %d"):format(count, #S.Items)
+
+    -- Полный список: рисуем ВСЕ найденные строки партиями, чтобы не подвешивать кадр
+    local BATCH = 150
+    task.spawn(function()
+        local order = 0
+        for idx = 1, totalShown do
+            if mySeq ~= _listRenderSeq then return end
+            local item = list[idx]
+            if item.obj and item.obj.Parent then
+                order = order + 1
+                spcall(buildRow, item, order)
+            end
+            if idx % BATCH == 0 then
+                if itemListSF then
+                    itemListSF.Size = UDim2.new(1, 0, 0, math.max(0, order * (ROW_H + GAP) - GAP))
+                end
+                task.wait()
+            end
         end
-    end
+        if mySeq == _listRenderSeq and itemListSF then
+            itemListSF.Size = UDim2.new(1, 0, 0, math.max(0, order * (ROW_H + GAP) - GAP))
+        end
+    end)
 end
 
 -- ═══════════ TAB FARM ═══════════
@@ -2851,9 +2906,14 @@ local function refreshWaypointList()
             TextColor3 = C.dim, Font = Enum.Font.GothamMedium, TextSize = 8,
             TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 4 }, row)
         local tpBtn = mk("TextButton", { Size = UDim2.new(0, 28, 0, 20), Position = UDim2.new(1, -60, 0.5, -10),
-            BackgroundColor3 = C.accent, BorderSizePixel = 0, Text = "TP", TextColor3 = Color3.new(1,1,1),
+            BackgroundColor3 = C.accent:Lerp(C.bg, 0.74), BorderSizePixel = 0, Text = "TP",
+            TextColor3 = C.accent:Lerp(C.text, 0.35),
             Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, ZIndex = 5 }, row)
         round(tpBtn, 5)
+        themeHook(tpBtn, function()
+            tpBtn.BackgroundColor3 = C.accent:Lerp(C.bg, 0.74)
+            tpBtn.TextColor3 = C.accent:Lerp(C.text, 0.35)
+        end)
         tpBtn.MouseButton1Click:Connect(function()
             spcall(function()
                 tpTo(w.pos + Vector3.new(0, 3, 0))
@@ -2862,9 +2922,14 @@ local function refreshWaypointList()
             end)
         end)
         local delBtn = mk("TextButton", { Size = UDim2.new(0, 22, 0, 20), Position = UDim2.new(1, -28, 0.5, -10),
-            BackgroundColor3 = C.red, BorderSizePixel = 0, Text = "✕", TextColor3 = Color3.new(1,1,1),
+            BackgroundColor3 = C.red:Lerp(C.bg, 0.76), BorderSizePixel = 0, Text = "✕",
+            TextColor3 = C.red:Lerp(C.text, 0.3),
             Font = Enum.Font.GothamBold, TextSize = 9, AutoButtonColor = false, ZIndex = 5 }, row)
         round(delBtn, 5)
+        themeHook(delBtn, function()
+            delBtn.BackgroundColor3 = C.red:Lerp(C.bg, 0.76)
+            delBtn.TextColor3 = C.red:Lerp(C.text, 0.3)
+        end)
         delBtn.MouseButton1Click:Connect(function()
             spcall(function()
                 table.remove(S.Waypoints, wi)
@@ -3112,45 +3177,8 @@ do
     end, 26)
 end
 
-section(tabAdmin, "Хоткеи", "⌨", 27, C.neon)
-do
-    local keyOptions = {"Q","E","R","T","F","G","H","X","Z","V","B","N","M","U","Y","C","K","L","P"}
-    local function keyInit(cur)
-        for i, k in ipairs(keyOptions) do if k == cur then return i end end
-        return 1
-    end
-    local hkSetters = {}
-    local function refreshHotkeyLabels()
-        for action, setter in pairs(hkSetters) do
-            setter(keyInit(S.Hotkeys[action]))
-        end
-    end
-    local hotkeyDefs = {
-        {"spawn", "ТП на спавн"},
-        {"tpNearest", "ТП к ближайшему предмету"},
-        {"rescan", "Пересканировать"},
-        {"autoFarm", "Старт/стоп автофарма"},
-        {"fly", "Fly вкл/выкл"},
-        {"ui", "Скрыть/показать окно"},
-    }
-    for i, def in ipairs(hotkeyDefs) do
-        local action, label = def[1], def[2]
-        local _, _, setter = cycleBtn(tabAdmin, label, keyOptions, keyInit(S.Hotkeys[action]), function(key)
-            local old = S.Hotkeys[action]
-            for a, k in pairs(S.Hotkeys) do
-                if a ~= action and k == key then S.Hotkeys[a] = old end
-            end
-            S.Hotkeys[action] = key
-            saveCfg()
-            refreshHotkeyLabels()
-            if action == "spawn" and tpSpawnBtn then
-                tpSpawnBtn.Text = ("🏠 ТП на спавн (%s)"):format(key)
-            end
-            S._lastEventText = ("Хоткей «%s»: %s"):format(label, key)
-        end, 27 + i)
-        hkSetters[action] = setter
-    end
-end
+section(tabAdmin, "Хоткей", "⌨", 27, C.neon)
+badge(tabAdmin, "Q — мгновенный ТП на спавн", C.text2, 28)
 
 -- ═══════════ TAB AUTOFARM ═══════════
 section(tabAuto, "Автофарм", "🤖", 0, C.green)
@@ -3235,8 +3263,9 @@ track("uiTick", RunService.Heartbeat:Connect(function()
                 toast(_lastToastText, C.accent)
             end
         end
-        if S.Inc.dirty and not S.ScanRunning then
+        if S.Inc.dirty and not S.ScanRunning and tick() - (S._lastListRefresh or 0) > 1.2 then
             S.Inc.dirty = false
+            S._lastListRefresh = tick()
             spcall(refreshItemList)
             if locDD then spcall(locDD.Refresh) end
             if S.ItemESP.on and refreshItemESP then spcall(refreshItemESP) end
@@ -3248,53 +3277,15 @@ track("uiTick", RunService.Heartbeat:Connect(function()
     end)
 end))
 
--- ═══════════ HOTKEYS ═══════════
-local function tpToNearestItem()
-    local r = getRoot(); if not r then return end
-    local myPos = r.Position
-    local best, bestD = nil, math.huge
-    for _, it in ipairs(S.Items) do
-        if it.obj and it.obj.Parent and it.kind ~= "location" and not S.Progress[it.key] then
-            local d = (it.pos - myPos).Magnitude
-            if d < bestD then best = it; bestD = d end
-        end
-    end
-    if not best then
-        S._lastEventText = "Хоткей: целей нет"
-        sound(SFX.fail)
-        return
-    end
-    tpTo(best.pos + Vector3.new(0, 3, 0))
-    sound(SFX.tp)
-    S._lastEventText = ("Хоткей → %s (%s)"):format(best.name, fmtDist(bestD))
-end
-
+-- ═══════════ HOTKEY: только Q — ТП на спавн ═══════════
 track("hotkeys", UIS.InputBegan:Connect(function(input, gameProcessed)
     if gameProcessed then return end
     local kc = input.KeyCode
     if kc == Enum.KeyCode.Unknown then return end
     local okF, focus = pcall(function() return UIS:GetFocusedTextBox() end)
     if okF and focus then return end
-    local name = kc.Name
-    local H = S.Hotkeys
-    if name == H.spawn then
+    if kc == Enum.KeyCode.Q then
         spcall(function() forceTPSpawn(false, false, "хоткей") end)
-    elseif name == H.tpNearest then
-        spcall(tpToNearestItem)
-    elseif name == H.rescan then
-        spcall(startScan)
-    elseif name == H.autoFarm then
-        spcall(function()
-            if S.AutoFarm.on then stopAutoFarm() else startAutoFarm() end
-            saveCfg()
-        end)
-    elseif name == H.fly then
-        spcall(function()
-            if S.Fly.on then stopFly() else startFly() end
-            saveCfg()
-        end)
-    elseif name == H.ui then
-        spcall(function() gui.Enabled = not gui.Enabled end)
     end
 end))
 
